@@ -612,6 +612,8 @@ namespace ScreenPen
                 case Tool.Rectangle: return "矩形";
                 case Tool.Ellipse: return "椭圆";
                 case Tool.Arrow: return "箭头";
+                case Tool.Triangle: return "三角形";
+                case Tool.Diamond: return "菱形";
                 case Tool.Text: return "文字";
                 case Tool.Mosaic: return "马赛克";
                 case Tool.Spotlight: return "聚光灯";
@@ -1605,6 +1607,23 @@ namespace ScreenPen
                             break;
                         case Tool.Arrow:
                             DrawArrow(g, pen, a, b, s.Arrow);
+                            break;
+                        case Tool.Triangle:
+                            g.DrawPolygon(pen, new PointF[]
+                            {
+                                new PointF((a.X + b.X) / 2f, Math.Min(a.Y, b.Y)),
+                                new PointF(Math.Max(a.X, b.X), Math.Max(a.Y, b.Y)),
+                                new PointF(Math.Min(a.X, b.X), Math.Max(a.Y, b.Y))
+                            });
+                            break;
+                        case Tool.Diamond:
+                            g.DrawPolygon(pen, new PointF[]
+                            {
+                                new PointF((a.X + b.X) / 2f, Math.Min(a.Y, b.Y)),
+                                new PointF(Math.Max(a.X, b.X), (a.Y + b.Y) / 2f),
+                                new PointF((a.X + b.X) / 2f, Math.Max(a.Y, b.Y)),
+                                new PointF(Math.Min(a.X, b.X), (a.Y + b.Y) / 2f)
+                            });
                             break;
                     }
                 }

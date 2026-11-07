@@ -37,6 +37,8 @@ namespace ScreenPen
                 s.RectKey = Json.Str(m, "RectKey", s.RectKey);
                 s.EllipseKey = Json.Str(m, "EllipseKey", s.EllipseKey);
                 s.ArrowKey = Json.Str(m, "ArrowKey", s.ArrowKey);
+                s.TriangleKey = Json.Str(m, "TriangleKey", s.TriangleKey);
+                s.DiamondKey = Json.Str(m, "DiamondKey", s.DiamondKey);
                 s.TextKey = Json.Str(m, "TextKey", s.TextKey);
                 s.MosaicKey = Json.Str(m, "MosaicKey", s.MosaicKey);
                 s.SpotlightKey = Json.Str(m, "SpotlightKey", s.SpotlightKey);
@@ -182,6 +184,8 @@ namespace ScreenPen
                 S("RectKey", s.RectKey);
                 S("EllipseKey", s.EllipseKey);
                 S("ArrowKey", s.ArrowKey);
+                S("TriangleKey", s.TriangleKey);
+                S("DiamondKey", s.DiamondKey);
                 S("TextKey", s.TextKey);
                 S("MosaicKey", s.MosaicKey);
                 S("SpotlightKey", s.SpotlightKey);

@@ -29,7 +29,11 @@ namespace ScreenPen
         /// </summary>
         Highlighter = 8,
         /// <summary>Click to drop an auto-incrementing numbered badge.</summary>
-        StepNumber = 9
+        StepNumber = 9,
+        /// <summary>Drag a bounded triangle.</summary>
+        Triangle = 10,
+        /// <summary>Drag a bounded diamond.</summary>
+        Diamond = 11
     }
 
     /// <summary>Arrow head/body shape for <see cref="Tool.Arrow"/>.</summary>
@@ -129,6 +133,10 @@ namespace ScreenPen
         public string RectKey = "R";
         public string EllipseKey = "O";
         public string ArrowKey = "A";
+        /// <summary>Triangle tool key.</summary>
+        public string TriangleKey = "U";
+        /// <summary>Diamond tool key.</summary>
+        public string DiamondKey = "D";
         public string TextKey = "T";
         public string MosaicKey = "M";
         public string SpotlightKey = "K";
@@ -478,6 +486,8 @@ namespace ScreenPen
             if (string.IsNullOrWhiteSpace(RectKey)) { def = def ?? new Settings(); RectKey = def.RectKey; }
             if (string.IsNullOrWhiteSpace(EllipseKey)) { def = def ?? new Settings(); EllipseKey = def.EllipseKey; }
             if (string.IsNullOrWhiteSpace(ArrowKey)) { def = def ?? new Settings(); ArrowKey = def.ArrowKey; }
+            if (string.IsNullOrWhiteSpace(TriangleKey)) { def = def ?? new Settings(); TriangleKey = def.TriangleKey; }
+            if (string.IsNullOrWhiteSpace(DiamondKey)) { def = def ?? new Settings(); DiamondKey = def.DiamondKey; }
             if (string.IsNullOrWhiteSpace(TextKey)) { def = def ?? new Settings(); TextKey = def.TextKey; }
             if (string.IsNullOrWhiteSpace(MosaicKey)) { def = def ?? new Settings(); MosaicKey = def.MosaicKey; }
             if (string.IsNullOrWhiteSpace(SpotlightKey)) { def = def ?? new Settings(); SpotlightKey = def.SpotlightKey; }
@@ -504,6 +514,8 @@ namespace ScreenPen
             if (MatchesToolKey(RectKey, code)) return Tool.Rectangle;
             if (MatchesToolKey(EllipseKey, code)) return Tool.Ellipse;
             if (MatchesToolKey(ArrowKey, code)) return Tool.Arrow;
+            if (MatchesToolKey(TriangleKey, code)) return Tool.Triangle;
+            if (MatchesToolKey(DiamondKey, code)) return Tool.Diamond;
             if (MatchesToolKey(TextKey, code)) return Tool.Text;
             if (MatchesToolKey(MosaicKey, code)) return Tool.Mosaic;
             if (MatchesToolKey(SpotlightKey, code)) return Tool.Spotlight;

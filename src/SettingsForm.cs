@@ -40,7 +40,7 @@ namespace ScreenPen
 
         HotkeyBox _hkToggle, _hkLive, _hkShot, _hkCopyShot, _hkUndo, _hkSave, _hkCopy;
         HotkeyBox _hkZoomIn, _hkZoomOut;
-        HotkeyBox _hkPen, _hkLine, _hkRect, _hkEllipse, _hkArrow;
+        HotkeyBox _hkPen, _hkLine, _hkRect, _hkEllipse, _hkArrow, _hkTriangle, _hkDiamond;
         HotkeyBox _hkText, _hkMosaic, _hkSpotlight, _hkClear, _hkFollow;
         HotkeyBox _hkHighlighter, _hkStep, _hkRedo;
         HotkeyBox _hkWindowShot, _hkPicker;
@@ -1320,6 +1320,8 @@ namespace ScreenPen
             _hkRect = AddToolKeyRow(tools, "矩形", "矩形", ref y, gap);
             _hkEllipse = AddToolKeyRow(tools, "椭圆", "椭圆", ref y, gap);
             _hkArrow = AddToolKeyRow(tools, "箭头", "箭头", ref y, gap);
+            _hkTriangle = AddToolKeyRow(tools, "三角形", "三角形", ref y, gap);
+            _hkDiamond = AddToolKeyRow(tools, "菱形", "菱形", ref y, gap);
             _hkText = AddToolKeyRow(tools, "文字标注", "文字标注", ref y, gap);
             _hkMosaic = AddToolKeyRow(tools, "马赛克", "马赛克", ref y, gap);
             _hkSpotlight = AddToolKeyRow(tools, "聚光灯", "聚光灯", ref y, gap);
@@ -2838,6 +2840,8 @@ namespace ScreenPen
             _hkRect.Text = _draft.RectKey;
             _hkEllipse.Text = _draft.EllipseKey;
             _hkArrow.Text = _draft.ArrowKey;
+            _hkTriangle.Text = _draft.TriangleKey;
+            _hkDiamond.Text = _draft.DiamondKey;
             _hkText.Text = _draft.TextKey;
             _hkMosaic.Text = _draft.MosaicKey;
             _hkSpotlight.Text = _draft.SpotlightKey;
@@ -3127,6 +3131,8 @@ namespace ScreenPen
             _draft.RectKey = _hkRect.Text.Trim();
             _draft.EllipseKey = _hkEllipse.Text.Trim();
             _draft.ArrowKey = _hkArrow.Text.Trim();
+            _draft.TriangleKey = _hkTriangle.Text.Trim();
+            _draft.DiamondKey = _hkDiamond.Text.Trim();
             _draft.TextKey = _hkText.Text.Trim();
             _draft.MosaicKey = _hkMosaic.Text.Trim();
             _draft.SpotlightKey = _hkSpotlight.Text.Trim();
