@@ -103,6 +103,10 @@ static class Tier1Probe
               "new tools appended at 8 and 9",
               "Highlighter=" + (int)Tool.Highlighter + " StepNumber=" + (int)Tool.StepNumber);
 
+        Check((int)Tool.Triangle == 10 && (int)Tool.Diamond == 11 &&
+              (int)Tool.Eraser == 12,
+              "shape and eraser tools are appended", "10/11/12");
+
         Stroke s = new Stroke();
         Check(s.Arrow == ArrowStyle.Straight,
               "new strokes default to a straight arrow", "Arrow=" + s.Arrow);
@@ -114,6 +118,12 @@ static class Tier1Probe
         Check((int)ArrowStyle.Straight == 0 && (int)ArrowStyle.Curved == 1 &&
               (int)ArrowStyle.Elbow == 2,
               "arrow style values are 0/1/2", "values moved");
+
+        Settings keys = new Settings();
+        Check(keys.ToolForKey(Keys.U) == Tool.Triangle &&
+              keys.ToolForKey(Keys.D) == Tool.Diamond &&
+              keys.ToolForKey(Keys.G) == Tool.Eraser,
+              "U, D and G resolve to the new tools", "U/D/G");
     }
 
     // -------------------------------------------------------------------------

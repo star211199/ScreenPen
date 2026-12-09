@@ -43,7 +43,12 @@ def near(arr, rgb, tol=6):
     return (np.abs(arr.astype(int) - np.array(rgb)).max(axis=2) <= tol)
 
 
-shots = sorted(glob.glob("build/shots/*.png"))
+# Only the numbered settings-page shots. build/shots/ also collects evidence
+# from the live checks (60_cursor_off, 61_cursor_on, ...), and treating those as
+# pages made this verifier fail with "these two pages are identical" whenever a
+# live check had run first. capture_ui.py clears 0?_*.png before shooting, so a
+# renumbered page set still cannot leave a stale page behind.
+shots = sorted(glob.glob("build/shots/0?_*.png"))
 if not shots:
     print("no screenshots; run build\\capture_ui.py first")
     sys.exit(1)

@@ -134,6 +134,12 @@ static class CursorProbe
             ov.ApplySettings(on);
             Check(ov.IsRunning, "enabling the spot starts the follow loop", "");
 
+            // The loop now lives on its own thread and would happily redraw the
+            // surface between RenderAtForTest and the pixel reads below, so the
+            // timer callback is muted for the duration of the pixel work. What is
+            // on screen is untouched - only the ticking stops.
+            ov.PauseLoopForTest();
+
             ov.RenderAtForTest(600, 400);
 
             Bitmap surf = ov.SpotSurfaceForTest;
@@ -201,6 +207,10 @@ static class CursorProbe
             // half = ceil(120 + 1) + 1 = 122 -> 244
             Check(ov.SpotSideForTest == 244, "a bigger radius grows the window",
                   ov.SpotSideForTest + " (expected 244)");
+
+            // Back to a live loop: the rest of the probe is about visibility and
+            // lifecycle, which only a ticking loop can answer.
+            ov.ResumeLoopForTest();
 
             // ---- 3. real window styles ------------------------------------
             Console.WriteLine();
@@ -341,6 +351,10 @@ static class CursorProbe
             Check(!ov.SpotVisibleForTest, "the spot stays off while the ripple is on", "");
             Check(ov.RippleCountForTest == 0, "no ripple before a click", "");
 
+            // Ripples are aged by hand below, so the loop must not also be aging
+            // them - otherwise the same ripple would be sampled at two ages.
+            ov.PauseLoopForTest();
+
             ov.AddRippleForTest(700, 500, "#1E90FF");
             Check(ov.RippleCountForTest == 1, "a click adds one ripple",
                   ov.RippleCountForTest.ToString());
@@ -373,6 +387,8 @@ static class CursorProbe
             Check(ov.RippleCountForTest == 0, "an expired ripple is discarded",
                   ov.RippleCountForTest.ToString());
             Check(!ov.RippleVisibleForTest, "…and its window is hidden", "");
+
+            ov.ResumeLoopForTest();
         }
 
         // =================================================================

@@ -3,21 +3,23 @@
 > 面向后续接手优化的 agent。本文档描述**当前代码的真实状态**、**已确认的缺陷根因**、
 > **每个问题的定位坐标**，以及**验收标准**。
 >
-> 最后更新：本轮（**鼠标浮标**：指针旁的半透明圆圈 + 点击涟漪，见 §1.10；
+> 最后更新：本轮（**鼠标浮标不再掉队**：跟随循环搬到独立线程，修掉"开画笔模式时圆圈冻住"，见 §1.10.10；
+> 上一轮为鼠标浮标本体（指针旁的半透明圆圈 + 点击涟漪），见 §1.10；
 > 上一轮为四个交互缺陷修复（工具条加 OCR/GIF 入口、选区可移动缩放、
 > GIF 结果窗口、滚轮穿透与 Esc 停止录制），见 §1.9；
 > 再上一轮为构建与写盘健壮性加固，见 §1.8；
 > 更早为文字识别 OCR + 录制 GIF 动图，见 §1.7；
 > 再更早为第一梯队四个功能（荧光笔 / 序号 / 箭头三样式 / 撤销重做）
-> + 窗口截图 + 屏幕取色器 + 截图美化 + UI 打磨 + 高 DPI 卡片空白修复，见 §1.6 与 §5.2）
-> 当前构建：`ScreenPen\dist\ScreenPen.exe`，335,360 bytes（327.5 KB）
-> `sha256 A6F53F4C6D925294A3905297B9A1CEA1EE77BB5749E4D90521790D31CCA38225`
-> 全套探针：`build\run_probes.ps1` → **ALL PROBES PASSED**（23/23）
+> + 窗口截图 + 屏幕取色器 + 截图美化 + UI 打磨 + 高 DPI 卡片空白修复，见 §1.6 与 §5.3）
+> 当前构建：`ScreenPen\dist\ScreenPen.exe`，345,088 bytes（337.0 KB）
+> `sha256 BD470CFE72EABBC4EAD472CADF1C0CCD47832031B4B48F9DA7DA47D3B1378C2E`
+> 全套探针：`build\run_probes.ps1` → **ALL PROBES PASSED**（24/24）
 > 单跑一个探针：`build\run_probes.ps1 -Only cursor_probe`
 > 视觉诊断：`build\run_render.ps1 render_cursor` → `build\shots\render\5*_cursor_*.png`（给人眼看，不做断言）
 > 跨进程验收：`verify_upgrade.py` **26/26**、`verify_hotkeys.py` **20/20**、`verify_ui.py` **98/98**、
-> `verify_readme.py` **7/7**（核对 **92 键**）、`e2e_test.py` **27/27**、`check_tray.py` **6/6**、
-> `verify_resize.py` **9/9**、`verify_cursor_live.py` **7/7**（浮标真的画在真实桌面上）
+> `verify_readme.py` **7/7**（核对 **95 键**）、`e2e_test.py` **27/27**、`check_tray.py` **6/6**、
+> `verify_resize.py` **9/9**、`verify_cursor_live.py` **7/7**（浮标真的画在真实桌面上）、
+> `verify_spot_sync.py` **10/10**（浮标跟不跟得上鼠标，开/关画笔模式各测一次）
 >
 > ⚠️ `verify_ui.py` 读的是 `capture_ui.py` **先前截好的 PNG**，不会自己截图。
 > 只改代码不重跑 `capture_ui.py`，`verify_ui.py` 会拿旧图给你一个**毫无意义的满分**。
@@ -62,7 +64,7 @@ cd ScreenPen
 
 ### 测试
 
-**首选：一条命令跑完全部 23 个进程内探针**（编译 + 运行 + 汇总）：
+**首选：一条命令跑完全部 24 个进程内探针**（编译 + 运行 + 汇总）：
 
 ```powershell
 cd ScreenPen
@@ -1336,18 +1338,20 @@ GDI 再画一遍只会互相打架并闪烁。
 `dtMs` 会被钳到 `[1, 250]`：休眠唤醒或调试器暂停后 `Environment.TickCount` 的
 差值可能是几十秒，不钳的话圆圈会瞬移。
 
-#### 1.10.7 本轮验证结果
+#### 1.10.7 第十轮（浮标线程化）后的验证结果
 
 | 项目 | 结果 |
 |---|---|
-| `build\run_probes.ps1` | **23/23 PASS** |
+| `build\run_probes.ps1` | **24/24 PASS** |
 | `cursor_probe`（新增） | **84 `[PASS]` / 0 `[FAIL]`** |
 | `hotkey_conflict_probe` | 29 → **30/30**（见 §1.10.8） |
 | `verify_ui.py` | 81 → **98/98**（7 个页面） |
-| `verify_readme.py` | **7/7**（78 → **92 键**） |
+| `verify_readme.py` | **7/7**（78 → **95 键**） |
 | `e2e_test.py` / `verify_upgrade.py` / `verify_hotkeys.py` / `check_tray.py` / `verify_resize.py` | **27/27** / **26/26** / **20/20** / **6/6** / **9/9** |
 | `verify_cursor_live.py`（新增） | **7/7** —— 真机抓屏看到圆圈、半透明、描边在半径处、圈外无变化 |
-| 构建 | `sources: 20`，`dist\ScreenPen.exe` **335,360 B**，`sha256 A6F53F4C…` |
+| `spotlag_probe`（新增） | **ALL SPOT LAG PROBES PASSED** —— 覆盖层开着、125 Hz 移动、UI 线程同时在重绘，1200 ms 内 **82 个 tick**（改前 0~1 个） |
+| `verify_spot_sync.py`（新增） | **10/10** —— 开/关画笔模式都是 **11 px**（改前 191 px） |
+| 构建 | `sources: 20`，`dist\ScreenPen.exe` **345,088 B**，`sha256 BD470CFE…` |
 
 `cursor_probe` 里值得单独说的几条断言：
 
@@ -1392,6 +1396,91 @@ GDI 再画一遍只会互相打架并闪烁。
 
 > 这条和 §1.9.8 的标题栏问题是同一类：**取样坐标的参照系错了**。
 > 在 200% DPI 的机器上写死像素值，几乎一定是在量错地方。
+
+#### 1.10.10 第十轮：`WM_TIMER` 是优先级最低的消息（圆圈"跟不上画笔"的真因）
+
+用户反馈：*"画笔和浮标同时开启的时候，浮标不能够和画笔同步移动，浮标会有很大的延迟"*。
+
+这一条值得整节写，因为**前四个假设全错**，而且每一个都能写出一段看起来很合理的解释：
+
+| 假设 | 怎么被否掉的 |
+|---|---|
+| 平滑滑块被设大了 | 默认 0，且配置里确实是 0；`EaseFactor(0, dt)` 精确返回 1 |
+| `UpdateLayeredWindow` 在覆盖层上面变慢 | 进程内探针测的 tick 周期仍是 15.6 ms |
+| 覆盖层重绘把 UI 线程占满 | 进程内探针 2b（一边重绘一边移动）只有 17.4 ms，max 47 ms |
+| 圆圈被覆盖层压在下面 | 圈是可见的，静止时正好落在指针上（+1 px） |
+
+真正定性的测量是**从另一个进程轮询圆圈窗口的 `GetWindowRect`**——这个值是
+`UpdateLayeredWindow` 的 `pptDst`，是程序自己写下去的，不受合成器"帧是否已呈现"的影响：
+
+```
+diag_spot_cadence.py（~1ms 轮询一次窗口矩形，看它多久变一次）
+  不开覆盖层，鼠标移动          median 15.6ms, p90 16.3ms, worst 21.1ms
+  开着覆盖层，鼠标 125 Hz       1500ms 内只变了 1 次
+  开着覆盖层，鼠标 500 Hz       1500ms 内一次都没变
+  IsHungAppWindow(覆盖层)       False（线程活着，只是没空）
+```
+
+**圆圈不是慢，是冻住了**，而且指针一停下来立刻追上（100ms 内回到 +1）。
+再看 CPU：
+
+```
+鼠标在覆盖层上移动时，程序的 CPU
+  浮标关掉   97.6% of one core
+  浮标打开   99.2% of one core      <- 烧的是 OverlayForm 的鼠标路径，不是浮标
+```
+
+结论：`System.Windows.Forms.Timer` 就是 `SetTimer` + `WM_TIMER`，而
+**`WM_TIMER` 是 Windows 里优先级最低的消息，只有线程消息队列空了才会被合成**。
+画笔模式的全屏覆盖层光是处理"鼠标在它上面移动"就吃满整条 UI 线程，
+队列永远不空，定时器干脆不触发。这和 §1.4.4 里
+"跟随滚动每 tick 做一次全屏抓屏会饿死消息循环、笔画画不出来"是**同一个机制**，
+只是那次饿死的是笔画，这次饿死的是浮标。
+
+**修法：把整个浮标搬到自己的 STA 线程上。**
+
+- 线程里有自己的消息循环（`Application.Run()`）、自己的 `Control` 当封送目标、
+  自己的 `Timer`、自己的两个窗口。队列天然是空的，UI 线程再忙也不影响它。
+- 所有入口（`ApplySettings` / `BeginPreview` / `EndPreview` / `Suspend` / `Resume` /
+  `Dispose`）都走 `RunSync`，**同步**封送。同步不是随手选的：
+  `Suspend()` 必须在调用方的 `BitBlt` 之前真的把窗口藏好，否则圆圈照样进截图。
+- `RunSync` 在**已经在目标线程上**时直接内联执行——这是防止
+  `CaptureGuard` 死锁的关键（抓屏如果发生在浮标线程上，再 `Invoke` 自己就锁死了）。
+- 顺带把 `Settings` 快照成 `SpotStyle`：绘制线程不再读 UI 线程可能在写的字段，
+  而且每帧少解析两个十六进制颜色、少造四个 `Color`。
+
+改动后同一套测量：
+
+```
+  不开覆盖层，鼠标移动          median 15.6ms
+  开着覆盖层，鼠标 125 Hz       median 15.6ms, p90 16.9ms, worst 18.0ms
+  开着覆盖层，鼠标 500 Hz       median 15.5ms, p90 17.2ms, worst 25.5ms
+```
+
+端到端（`verify_spot_sync.py`，10 px 一步横向拖动，每一步立刻抓屏找圆环）：
+
+```
+  只开浮标            左拖 median 11px, 右拖 median 9px
+  浮标 + 画笔模式      左拖 median 11px, 右拖 median 9px     <- 改动前是 191px
+```
+
+> **探针也会骗人**：`spotlag_probe` 的第一版用 `Application.DoEvents()` 死循环来泵消息，
+> 而 `DoEvents` 会**不停地把队列抽干**，`WM_TIMER` 反而永远有机会触发——
+> 它对坏版本是**绿的**。改成真的 `Application.Run`（+ 另一条线程按 125 Hz 移动鼠标）
+> 之后，坏版本 1200ms 内只有 0~1 个 tick，好版本 82 个。
+> **测试用的消息泵必须和真实的一样**，否则测的就不是同一个东西。
+
+顺带修了两个"验证器在量错东西"：
+
+1. `tools_probe` 的马赛克断言依赖**桌面当时长什么样**——马赛克把区域压成色块，
+   纯白页面上压完还是纯白，diff 0.009%，断言失败但与渲染器无关。
+   改成先铺一张 8px 棋盘格再抓背景，diff 稳定在 8.5%。
+2. `verify_ui.py` 用 `build/shots/*.png` 全量通配，而
+   `verify_cursor_live.py` / `verify_spot_sync.py` 的证据图也写在这个目录里，
+   于是"任意两页不能相同"会把证据图当成页面。改成只认 `0?_*.png`。
+
+另外补上了上一轮遗漏的 README 条目：`TriangleKey` / `DiamondKey` / `EraserKey`
+（`f5c0b34` 加的三角形/菱形/橡皮擦工具），配置项从 92 变 95。
 
 ---
 
@@ -1841,9 +1930,10 @@ Accent   = RGB(232, 160, 0)
 
 | 文件 | 类型 | 上次结果 | 说明 |
 |---|---|---|---|
-| **`build\run_probes.ps1`** | **总入口** | **ALL PROBES PASSED (23/23)** | 编译并运行下面 23 个进程内探针，逐个打印 PASS/FAIL。**源码列表已含 20 个 `.cs`**，并且会自动追加 3 个 WPF 引用（`Gif.cs`/`GifRecorder.cs` 需要）。支持 `-Only <名字>` 单跑 |
+| **`build\run_probes.ps1`** | **总入口** | **ALL PROBES PASSED (24/24)** | 编译并运行下面 24 个进程内探针，逐个打印 PASS/FAIL。**源码列表已含 20 个 `.cs`**，并且会自动追加 3 个 WPF 引用（`Gif.cs`/`GifRecorder.cs` 需要）。支持 `-Only <名字>` 单跑 |
 | `build\ux_fix_probe.cs` | 进程内 | **ALL UX FIX CHECKS PASSED** | **本轮新增**：四个反馈问题的回归。① 工具条 6 按钮 / 顺序 / 点击落点；② 选区移动 + 8 把手缩放 + 逐边锚定 + 出屏钳制 + 小选区隐藏把手；③ `GifResultForm` 路径可见 / 帧数时长体积 / 复制按钮 / 各种宽度下路径框不出窗 / 空路径不崩；④ 滚轮穿透决策 + `WS_EX_TRANSPARENT` 真置真撤 + 前后 ex-style 逐位相同 + `ScrollFollowClickThrough` 跟随期穿透与退出恢复；⑤ **真实按键**验证 `Esc` 钩子（`keybd_event` 注入 + 泵消息） |
 | `build\cursor_probe.cs` | 进程内 | **84 `[PASS]` / 0 `[FAIL]`** | **本轮新增**：① `EaseFactor` 单调、0 值等于 1、时间基（dt 加倍则收敛更多）、越界钳制；② 圆的像素（中心 alpha≈填充值 / 半径处是描边 / 四角全 0 / 填充 0 只剩描边 / 描边 0+填充 0 全透明 / 半径变大窗口跟着变大）；③ **从真实 HWND 读 `GWL_EXSTYLE`** 验证 `LAYERED`/`TRANSPARENT`/`NOACTIVATE`；④ 开关、**嵌套 Suspend/Resume**（含多发一次 Resume 不下溢）、`BeginPreview`/`EndPreview` 用草稿值；⑤ 把委托套在 `Native.CaptureGuard` **外层**，在 `original(entering)` **之后**读可见性，证明抓屏时圆圈不在屏上、抓完会回来；⑥ 涟漪是**环不是盘**（中心 alpha 0）、窗口居中在点击点、过期被丢弃；⑦ 14 个新键落盘回环 + 钳制；⑧ 设置页双向绑定 + 预览回调 + 控制器托盘勾选/落盘 |
+| `build\spotlag_probe.cs` | 进程内 | **ALL SPOT LAG PROBES PASSED** | **本轮新增**：浮标会不会掉队。① 断言循环跑在**独立线程**上（结构性，防止被挪回 UI 线程）；② 跑**真的 `Application.Run`** 消息循环测空闲周期；③ 覆盖层打开 + 另一条线程按 125 Hz 移动鼠标 + UI 线程定时重绘，测同一周期。**第一版用 `Application.DoEvents()` 死循环泵消息，对坏版本是绿的**——`DoEvents` 会不停抽干队列，`WM_TIMER` 反而总有空子可钻。坏版本 1200ms 内 0~1 个 tick，好版本 82 个 |
 | `build\gif_delta_probe.cs` | 进程内 | **6/6 PASS** | **本轮新增**：GIF 字节级回填。**第一块的偏移量是 13**（6 字节签名 + 7 字节逻辑屏幕描述符），延时要能被独立解码器读回 |
 | `build\gif_ocr_probe.cs` | 进程内 | **49/49 PASS** | **第七轮新增**：GIF（延时 / 循环块 / 合并帧 / 上限 / 原子写盘）+ OCR（识别 / 放大 / 坐标换算 / 语言标签 / 工作线程超时 / `RawText` 兜底）。**探针必须先 `SetProcessDpiAwarenessContext(-4)` 并把测试字体用 `GraphicsUnit.Pixel` 建**，否则 200% DPI 下文字被裁、OCR 必然空手而归 |
 | `build\gif_recorder_probe.cs` | 进程内 | **29/29 PASS** | **第七轮新增**：录制真的在采样（驱动一个会动的 `Form`，静止桌面会合并成 1 帧而假失败）、写出的帧数与解码数一致、帧尺寸等于选区、时长上限、取消、倒计时、极小区域拒绝、**红框没被烤进画面** |
@@ -1875,13 +1965,16 @@ Accent   = RGB(232, 160, 0)
 | `build\gif_probe.cs` | 可行性 | **7 passed / 0 failed** | 用 WPF 编码器写出 30 帧 800×600 动画 GIF（61 KB，约 2 KB/帧），**零外部依赖**——不需要 ffmpeg（省掉 ~70 MB 和 LGPL/GPL 许可问题；`gifski` 是 AGPL-3.0-or-later，MP4 路线已排除） |
 | `build\verify_hotkeys.py` | 跨进程 E2E | **20/20 PASS** | 快捷键重绑 + 冲突保存 + 读回校验 |
 | `build\verify_brush.py` | 跨进程 | **17/17 PASS** | 画笔光标 |
-| `build\verify_ui.py` | 跨进程 | **98/98 PASS** | UI 结构（7 个页面；**平铺 glob `build\shots\*.png`，别在里面留临时图**） |
+| `build\verify_ui.py` | 跨进程 | **98/98 PASS** | UI 结构（7 个页面）。**只认 `build\shots\0?_*.png`**：这个目录里还躺着 `verify_cursor_live.py` / `verify_spot_sync.py` 的证据图，早先的平铺 glob 会把它们当成页面，于是「任意两页不能相同」直接报错 |
 | `build\e2e_test.py` | 跨进程 | **27/27 PASS** | 端到端（跑得慢，约 3–5 分钟，不要误判为卡死） |
 | `build\check_tray.py` | 跨进程 | **6/6 PASS, exit 0** | 托盘图标注册（`Shell_NotifyIconGetRect` + 负向对照） |
 | `build\verify_readme.py` | 跨进程 | **7/7 PASS** | README 一致性（**会改写 `dist\ScreenPen.settings.json`，前后要快照/还原**） |
 | `build\verify_upgrade.py` | 跨进程 | **26/26 PASS** | 上上轮 7 项需求的综合验收 |
 | `build\verify_resize.py` | 跨进程 | **ALL RESIZE CHECKS PASSED**（9 项） | **本轮新增**：设置窗口可调整大小。对真实 `dist\ScreenPen.exe` 断言 `WS_THICKFRAME` / `WS_MAXIMIZEBOX`、放大生效、缩小被下限夹住、页脚按钮在放大后/最小时都在窗内且不溢出、设计尺寸可复原（±2px） |
 | `build\verify_cursor_live.py` | 跨进程 | **7/7 PASS** | **本轮新增**：浮标**真的画在真实桌面上**。在进程内探针之外补上最后一段：`UpdateLayeredWindow` 失败时表面断言会全绿而屏幕什么都没有。做法是临时改配置 → 启动 `dist\ScreenPen.exe` → `SetCursorPos` → **用本进程的 GDI BitBlt 抓屏**（**故意不带 `CAPTUREBLT`**，也**不能**走程序自己的捕获路径，那条路会先把圆圈藏起来）。断言：圆心被填充色染色、圆心 ≠ 背景也 ≠ 纯填充色（证明 alpha 真的生效）、半径处是描边色、1.45 倍半径外与关闭时逐像素相同、关掉后圆圈消失。**按 `GetDpiForSystem()` 缩放所有取样点**——本机 200% 下 `半径 60` 实际是 120 物理像素，第一版按 60 取样量到了圆内部。跑完还原配置与鼠标位置 |
+| `build\verify_spot_sync.py` | 跨进程 | **10/10 PASS** | **本轮新增**：浮标离鼠标多远。10 px 一步横向拖动、每步立刻抓屏找圆环，算 `圆环X - 指针X`；**关掉/开着画笔模式各拖一次**，两个数字必须一样。另测静止时偏移≈0（把"偏移"钉死成延迟而不是画错位置），以及左拖/右拖的**符号必须相反**（延迟会反向，固定偏移不会）。改动前：只开浮标 11 px，开画笔模式 **191 px**；改动后两边都是 11 px |
+| `build\diag_spot_cadence.py` | 诊断 | — | **本轮新增，最有用的那个**：从**另一个进程**以 ~1ms 轮询浮标窗口的 `GetWindowRect`，统计它多久变一次。这是唯一能量出"跟随循环真实周期"的办法——进程内探针用 `DoEvents` 泵消息会把队列抽干，测不出 `WM_TIMER` 被饿死。`no overlay` / `with overlay, 125 Hz` / `500 Hz` 三段对比 |
+| `build\diag_spot_rect.py` | 诊断 | — | **本轮新增**：同一次拖动里同时读**窗口矩形**和**屏幕像素**，用来区分"程序没动窗口"和"屏幕上是旧帧"。本轮结论：两者一致，是程序真的没动 |
 | `build\diag_save_pipeline.py` | 诊断 | PASS | 证明 `WM_SETTEXT` + `BM_CLICK` 真的驱动保存链路 |
 | `build\diag_gettext.py` | 诊断 | PASS | 证明 `GetWindowTextW` 跨进程是陈旧缓存、`WM_GETTEXT` 才是实时值 |
 | `build\diag_texture_scan.py` | 诊断 | — | 扫描桌面找有纹理的区域（测马赛克用） |
@@ -1907,7 +2000,22 @@ Accent   = RGB(232, 160, 0)
 
 > 按**倒序**排列：`5.0` 是本轮，越往后越早。
 
-### 5.0 本轮（鼠标浮标）
+### 5.0 本轮（浮标不再掉队：跟随循环搬到独立线程）
+
+| 文件 | 变更 |
+|---|---|
+| `src\CursorSpot.cs` | **整体重写上半部分**。整个浮标（两个窗口 + `Timer` + 全部状态）搬到自己开的 **STA 线程**：`ThreadMain` 里建 `Control` 当封送目标（**碰一下 `Handle` 才会在这个线程上建出来**，`Invoke` 才合法）、建两个窗口、建 `Timer`、装 `CaptureGuard`，然后 `Application.Run()`；所有入口走 `RunSync`（**同步**封送，`Suspend` 必须在 `BitBlt` 前真的藏好窗口；已在目标线程时**内联执行**，否则 `CaptureGuard` 会自己 `Invoke` 自己而死锁）；`Dispose` 先封送清理再 `BeginInvoke(Application.ExitThread)` + `Join(2000)`。新增 `SpotStyle` 快照（绘制线程不再读 UI 线程在写的 `Settings`，每帧也少解析两个色号、少造四个 `Color`）。`StartInternal` / `StopInternal` 对 `_timer == null` 容错（线程起不来时功能静默失效而不是崩）。测试缝全部改为封送，并新增 `PauseLoopForTest` / `ResumeLoopForTest`（循环在别的线程上，会在一帧的间隙重画表面，像素断言必须先把 tick 静音）与 `OverlayThreadIdForTest`（结构性断言）（§1.10.10） |
+| `build\spotlag_probe.cs` | **新增**。① 循环不在 UI 线程上；② 真 `Application.Run` 下的空闲周期；③ 覆盖层开着 + 另一条线程 125 Hz 移鼠标 + UI 线程定时重绘下的周期。第一版用 `DoEvents` 死循环泵消息，**对坏版本是绿的**（§1.10.10） |
+| `build\verify_spot_sync.py` | **新增**。跨进程量"圆环离指针多远"，开关画笔模式各测一次，另测静止偏移与左右拖符号相反。改前 191 px → 改后 11 px |
+| `build\cursor_probe.cs` | 像素/涟漪两节前后加 `PauseLoopForTest` / `ResumeLoopForTest`；涟漪那节先 `Pump(120)` 让循环把圆点藏掉再静音 |
+| `build\tools_probe.cs` | 新增 `Checkerboard` 全屏窗体：先铺 8px 棋盘格再 `ActivateOverlay`，让马赛克断言不再依赖桌面内容（0.009% → 8.5%） |
+| `build\verify_ui.py` | `glob("build/shots/*.png")` → **`glob("build/shots/0?_*.png")`**：同目录里还有 live 检查的证据图，平铺通配会把它们当成页面 |
+| `build\run_probes.ps1` | `$probes` 加 `spotlag_probe`（23 → 24） |
+| `README.md` | §八 加"圆圈跑在自己的线程上"（含实测数字）；§十二 92 → **95 键**；补 `TriangleKey` / `DiamondKey` / `EraserKey` 三行（`f5c0b34` 漏的）与热键表 `U`/`D`/`G`；探针表加 `spotlag_probe`、23 → 24；跨进程列表加 `verify_spot_sync.py` |
+| `HANDOVER.md` | **§1.10.10**（四个错误假设 + 外部测量 + 修法 + 探针骗人的教训）、头部版本/体积/sha256/探针数/键数、§4 两行新资产、§5 重排并新增本节 |
+| `dist\ScreenPen.exe` | 336,896 → **345,088 B**（重新构建，非手改） |
+
+### 5.1 本轮（鼠标浮标）
 
 | 文件 | 变更 |
 |---|---|
@@ -1928,7 +2036,7 @@ Accent   = RGB(232, 160, 0)
 | `HANDOVER.md` | **§1.10（八个根因/设计说明 + 验证表）**、§0 源码数 19 → 20、§4 探针表、§5 重排并新增本节、头部版本/体积/sha256 更新 |
 | `dist\ScreenPen.exe` | 314,880 → **335,360 B**（重新构建，非手改） |
 
-### 5.1 上一轮（四个交互缺陷修复）
+### 5.2 上一轮（四个交互缺陷修复）
 
 | 文件 | 变更 |
 |---|---|
@@ -1955,7 +2063,7 @@ Accent   = RGB(232, 160, 0)
 | `HANDOVER.md` | **§1.9（本轮五个根因 + 验证表）**、§1.7.1 加"已被用户推翻"标记、§0 源码数 17 → 19 / 探针数 21 → 22、§4 测试资产表、本节、头部版本/体积/sha256 更新 |
 | `dist\ScreenPen.exe` | 302,080 → **314,880 B**（重新构建，非手改） |
 
-### 5.2 上两轮（构建与写盘健壮性加固）
+### 5.3 上两轮（构建与写盘健壮性加固）
 
 | 文件 | 变更 |
 |---|---|
@@ -1985,7 +2093,7 @@ Accent   = RGB(232, 160, 0)
 > 差点被当成产品 bug。实际是 **`dist\ScreenPen.exe` 还是旧的**——
 > 跨进程验收脚本跑的是**构建产物**，改完源码必须先 `build.ps1` 再跑。
 
-### 5.3 上三轮（第一梯队四个功能 + UI 打磨 + 卡片空白修复）
+### 5.4 上三轮（第一梯队四个功能 + UI 打磨 + 卡片空白修复）
 
 | 文件 | 变更 |
 |---|---|
@@ -2011,7 +2119,7 @@ Accent   = RGB(232, 160, 0)
 
 > 本轮**没有**改动的源文件：`src\Program.cs`、`src\Shell.cs`、`src\BrushCursor.cs`、`src\PinForm.cs`。
 
-### 5.4 上四轮（贴图 + 设置窗口可调大小 + 打字抢键 BUG + 12 项加固）
+### 5.5 上四轮（贴图 + 设置窗口可调大小 + 打字抢键 BUG + 12 项加固）
 
 | 文件 | 变更 |
 |---|---|
@@ -2036,7 +2144,7 @@ Accent   = RGB(232, 160, 0)
 
 > 本轮**没有**改动的源文件：`src\BrushCursor.cs`、`src\Native.cs`（`ForceForeground` 等是上一轮的）。
 
-### 5.5 上五轮（7 项需求验收 + 两个真实 BUG 修复）
+### 5.6 上五轮（7 项需求验收 + 两个真实 BUG 修复）
 
 | 文件 | 变更 |
 |---|---|
@@ -2052,7 +2160,7 @@ Accent   = RGB(232, 160, 0)
 | `README.md` | EXE 体积 229 KB → **230 KB**；新增"程序已在运行时再双击 EXE 会弹出设置窗口"；修正文字标注的按键说明（`Enter` 确认 / `Esc` 取消，原文错写成 `Esc` 确认） |
 | `HANDOVER.md` | 本节 + §2.5 陷阱表 + §4 测试资产清单刷新 |
 
-### 5.6 上六轮（UI 遮挡 / 画笔平滑 / F 跟随）
+### 5.7 上六轮（UI 遮挡 / 画笔平滑 / F 跟随）
 
 | 文件 | 变更 |
 |---|---|
@@ -2067,7 +2175,7 @@ Accent   = RGB(232, 160, 0)
 | `build\measure_ui.cs` | **新增**，缩放后真实几何断言 |
 | `build\render_ui.cs` | **新增**，逐页渲染 PNG 供人眼确认 |
 
-### 5.7 更早（快捷键冲突 UX）
+### 5.8 更早（快捷键冲突 UX）
 
 | 文件 | 变更 |
 |---|---|

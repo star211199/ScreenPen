@@ -118,6 +118,14 @@ namespace ScreenPen
 
         readonly Dictionary<Stroke, DenseEntry> _denseCache = new Dictionary<Stroke, DenseEntry>();
 
+        sealed class EffectEntry
+        {
+            public Bitmap Image;
+            public int Count;
+            public int BlockSize;
+        }
+        readonly Dictionary<Stroke, EffectEntry> _effectCache = new Dictionary<Stroke, EffectEntry>();
+
         /// <summary>
         /// Densified screen-space points for a smooth pen stroke, or null when
         /// densifying would not add anything (the caller then draws the raw
@@ -171,6 +179,9 @@ namespace ScreenPen
         void InvalidateDensifyCache()
         {
             _denseCache.Clear();
+            foreach (EffectEntry e in _effectCache.Values)
+                if (e != null && e.Image != null) e.Image.Dispose();
+            _effectCache.Clear();
         }
 
         // ---- live drawing state --------------------------------------------
@@ -178,6 +189,7 @@ namespace ScreenPen
         Stroke _current;
         PointF _dragStart;
         PointF _cursorScreen;
+        bool _eraseChanged;
 
         // ---- view state -----------------------------------------------------
         Bitmap _backdrop;            // frozen screen snapshot used as the canvas
@@ -211,10 +223,13 @@ namespace ScreenPen
         // ---- scroll-follow --------------------------------------------------
         bool _scrollFollow;
         Timer _followTimer;
+        Timer _followBurstTimer;
         int[] _prevColProfile;
         int[] _prevRowProfile;
         // _followMisses is declared with the scroll-follow section below.
         int _followLastDx, _followLastDy;
+        Rectangle _followRegion;
+        int _followRegionScale = 1;
         public event EventHandler ScrollFollowChanged;
 
         /// <summary>
@@ -276,6 +291,25 @@ namespace ScreenPen
         Size _hudShadowCacheKey = Size.Empty;
         int _hudShadowCacheRadius = -1;
         int _hudShadowCacheSpread = -1;
+        Font _hudFont, _hudBoldFont;
+
+        Font HudFont
+        {
+            get
+            {
+                if (_hudFont == null) _hudFont = new Font("Microsoft YaHei UI", 9.5f);
+                return _hudFont;
+            }
+        }
+
+        Font HudBoldFont
+        {
+            get
+            {
+                if (_hudBoldFont == null) _hudBoldFont = new Font("Microsoft YaHei UI", 16f, FontStyle.Bold);
+                return _hudBoldFont;
+            }
+        }
 
         /// <summary>
         /// Renders the layered soft shadow for a rounded panel of the given size.
@@ -397,6 +431,14 @@ namespace ScreenPen
             _followTimer.Interval = 140;
             _followTimer.Tick += (s, e) => FollowTick();
 
+            _followBurstTimer = new Timer();
+            _followBurstTimer.Interval = 45;
+            _followBurstTimer.Tick += delegate
+            {
+                _followBurstTimer.Stop();
+                FollowTick();
+            };
+
             // One-shot timer that puts the overlay back in front of the mouse
             // once a forwarded wheel event has been delivered. See ForwardWheel.
             _wheelRestoreTimer = new Timer();
@@ -487,6 +529,7 @@ namespace ScreenPen
         /// </summary>
         public void ActivateOverlay(bool liveZoom)
         {
+            InvalidateDensifyCache();
             _screenBounds = Native.VirtualScreen();
 
             // Hide briefly so we never capture our own window, then snapshot.
@@ -496,6 +539,7 @@ namespace ScreenPen
 
             Bitmap shot = Native.CaptureRegion(_screenBounds);
             if (_backdrop != null) { _backdrop.Dispose(); _backdrop = null; }
+            InvalidateDensifyCache();
             _backdrop = shot;
 
             Bounds = _screenBounds;
@@ -614,6 +658,7 @@ namespace ScreenPen
                 case Tool.Arrow: return "箭头";
                 case Tool.Triangle: return "三角形";
                 case Tool.Diamond: return "菱形";
+                case Tool.Eraser: return "橡皮擦";
                 case Tool.Text: return "文字";
                 case Tool.Mosaic: return "马赛克";
                 case Tool.Spotlight: return "聚光灯";
@@ -869,9 +914,15 @@ namespace ScreenPen
 
         public void StopScrollFollow()
         {
-            if (!_scrollFollow) { _followTimer.Stop(); return; }
+            if (!_scrollFollow)
+            {
+                _followTimer.Stop();
+                _followBurstTimer.Stop();
+                return;
+            }
             _scrollFollow = false;
             _followTimer.Stop();
+            _followBurstTimer.Stop();
             _followClickThrough = false;
             ApplyClickThrough();
             try { Native.SetExcludedFromCapture(Handle, false); }
@@ -930,17 +981,35 @@ namespace ScreenPen
             return _scrollFollow;
         }
 
-        const int FollowDiv = 6;        // downscale factor for correlation
-        const int FollowSearch = 22;    // max shift searched, in profile samples
+        const int FollowDiv = 3;        // finer than the old 6px quantisation
+        const int FollowSearch = 20;    // +-60px at the authored capture scale
         const int FollowMinScore = 18;  // minimum mean-abs-difference improvement
+
+        /// <summary>Capture the visible document window rather than the whole
+        /// virtual desktop. Unrelated monitors must not participate in the
+        /// correlation, and a smaller capture costs less to copy.</summary>
+        Rectangle FollowCaptureRegion()
+        {
+            Rectangle r = Rectangle.Empty;
+            try
+            {
+                IntPtr root = Native.RootWindowAt(Cursor.Position);
+                if (root != IntPtr.Zero) r = Native.WindowBounds(root);
+            }
+            catch { }
+            if (r.IsEmpty || r.Width < 32 || r.Height < 32) r = _screenBounds;
+            r.Intersect(_screenBounds);
+            return r.IsEmpty ? _screenBounds : r;
+        }
 
         void SeedFollowProfiles()
         {
+            _followRegion = FollowCaptureRegion();
             int w, h;
             byte[] gray = Native.CaptureGray(
-                new Point(_screenBounds.Left, _screenBounds.Top),
-                new Size(_screenBounds.Width, _screenBounds.Height),
-                FollowDiv, out w, out h);
+                new Point(_followRegion.Left, _followRegion.Top),
+                new Size(_followRegion.Width, _followRegion.Height),
+                FollowDiv * _followRegionScale, out w, out h);
             if (gray == null) { _prevColProfile = null; _prevRowProfile = null; return; }
             BuildProfiles(gray, w, h);
         }
@@ -1006,9 +1075,9 @@ namespace ScreenPen
 
             int w, h;
             byte[] gray = Native.CaptureGray(
-                new Point(_screenBounds.Left, _screenBounds.Top),
-                new Size(_screenBounds.Width, _screenBounds.Height),
-                FollowDiv, out w, out h);
+                new Point(_followRegion.Left, _followRegion.Top),
+                new Size(_followRegion.Width, _followRegion.Height),
+                FollowDiv * _followRegionScale, out w, out h);
             if (gray == null) return;
 
             float sdx, sdy;
@@ -1043,9 +1112,11 @@ namespace ScreenPen
             int dx = 0, dy = 0;
             bool foundX = _prevColProfile != null && _prevColProfile.Length == w;
             bool foundY = _prevRowProfile != null && _prevRowProfile.Length == h;
+            int search = Math.Max(1, Math.Min(FollowSearch,
+                (Math.Min(w, h) - 1) / 3));
 
-            if (foundX) dx = BestShift(_prevColProfile, cols, FollowSearch);
-            if (foundY) dy = BestShift(_prevRowProfile, rows, FollowSearch);
+            if (foundX) dx = BestShift(_prevColProfile, cols, search);
+            if (foundY) dy = BestShift(_prevRowProfile, rows, search);
 
             // Update the baseline before deciding, so a rejected frame does not
             // poison the next comparison.
@@ -1061,8 +1132,8 @@ namespace ScreenPen
 
             // Convert profile-sample shift back to screen pixels. A positive
             // shift means content moved toward larger coordinates.
-            sdx = dx * FollowDiv;
-            sdy = dy * FollowDiv;
+            sdx = dx * FollowDiv * _followRegionScale;
+            sdy = dy * FollowDiv * _followRegionScale;
 
             // Sanity bound: a single frame scrolling more than half the screen
             // is almost certainly a false match, not a real page scroll.
@@ -1162,12 +1233,10 @@ namespace ScreenPen
             // A wheel notch is proof the document is still moving, so it clears
             // the idle counter even if correlation happens to find nothing.
             _followMisses = 0;
-            for (int i = 0; i < 3; i++)
-            {
-                Application.DoEvents();
-                System.Threading.Thread.Sleep(24);
-                FollowTick();
-            }
+            _followTimer.Stop();
+            _followTimer.Start();
+            _followBurstTimer.Stop();
+            _followBurstTimer.Start();
         }
 
         /// <summary>Total number of annotations, including the in-progress one.</summary>
@@ -1375,8 +1444,8 @@ namespace ScreenPen
 
             string text = tool + mods + "   " + _strokes.Count + " 笔   " + hint;
 
-            using (Font f = new Font("Microsoft YaHei UI", 9.5f))
             {
+                Font f = HudFont;
                 // The text is drawn with DrawString rather than TextRenderer
                 // because the panel is translucent, and GDI's ClearType cannot
                 // blend into an alpha surface (it would punch opaque pixels
@@ -1665,6 +1734,15 @@ namespace ScreenPen
 
             float block = Math.Max(2f, s.BlockSize * _zoom);
 
+            EffectEntry cached;
+            if (s != _current && _backdrop != null &&
+                _effectCache.TryGetValue(s, out cached) && cached != null &&
+                cached.Count == s.Points.Count && cached.BlockSize == (int)s.BlockSize)
+            {
+                g.DrawImage(cached.Image, dst);
+                return;
+            }
+
             // Preferred path: sample the real screen pixels under the region.
             Bitmap tile = null;
             // Hoisted out of the try so the finally can always free it: the
@@ -1700,6 +1778,12 @@ namespace ScreenPen
                             tg.PixelOffsetMode = PixelOffsetMode.HighQuality;
                             tg.DrawImage(raw, 0, 0, bw, bh);
                         }
+                        if (s != _current && _backdrop != null)
+                            _effectCache[s] = new EffectEntry
+                            {
+                                Image = (Bitmap)tile.Clone(), Count = s.Points.Count,
+                                BlockSize = (int)s.BlockSize
+                            };
                     }
                 }
             }
@@ -2077,9 +2161,9 @@ namespace ScreenPen
         {
             string zoomText = string.Format("{0:0}%", Math.Round(_zoom * 100));
             string hint = "滚轮缩放 · 边缘移动 · Esc 退出";
-            using (Font f = new Font("Microsoft YaHei UI", 10f))
-            using (Font fb = new Font("Microsoft YaHei UI", 16f, FontStyle.Bold))
             {
+                Font f = HudFont;
+                Font fb = HudBoldFont;
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
                 SizeF sz = g.MeasureString(zoomText, fb);
@@ -2209,6 +2293,13 @@ namespace ScreenPen
             }
 
             _drawing = true;
+            if (use == Tool.Eraser)
+            {
+                _eraseChanged = false;
+                EraseAt(sp);
+                Invalidate();
+                return;
+            }
             _current = MakeStroke(use);
             _current.Points.Add(sp);
             Invalidate();
@@ -2236,12 +2327,26 @@ namespace ScreenPen
 
             if (!_drawing || _current == null)
             {
-                // Keep the HUD/tool readout live so modifier changes are visible.
-                if (!_liveMode) Invalidate();
+                // Nothing changed while the pointer is merely moving. The brush
+                // cursor is owned by Windows, so repainting the frozen backdrop
+                // here only burns CPU and can make the first stroke stutter.
                 return;
             }
 
             PointF sp = _cursorScreen;
+
+            if (_current == null && _drawing && _tool == Tool.Eraser)
+            {
+                PointF previous = _dragStart;
+                int steps = Math.Max(1, (int)Math.Ceiling(
+                    (float)Math.Sqrt(DistanceSquared(previous, sp)) / 8f));
+                for (int i = 1; i <= steps; i++)
+                    EraseAt(new PointF(previous.X + (sp.X - previous.X) * i / steps,
+                                       previous.Y + (sp.Y - previous.Y) * i / steps));
+                _dragStart = sp;
+                Invalidate();
+                return;
+            }
 
             // Hard cap on stored samples. A pen stroke used to grow without
             // bound for as long as the button was held: every mouse-move added a
@@ -2283,6 +2388,18 @@ namespace ScreenPen
             if (!_drawing || _current == null) { _drawing = false; return; }
 
             _drawing = false;
+            if (_tool == Tool.Eraser && _current == null)
+            {
+                if (_eraseChanged)
+                {
+                    // Do not clear redo here: the erased strokes are the redo branch.
+                    // The next real drawing still clears it through NoteEdit().
+                    InvalidateDensifyCache();
+                }
+                _eraseChanged = false;
+                Invalidate();
+                return;
+            }
             if (_current.Points.Count >= 2) { _strokes.Add(_current); NoteEdit(); }
             _current = null;
             Invalidate();
@@ -2684,13 +2801,79 @@ namespace ScreenPen
             if (_redo.Count > 0) _redo.Clear();
         }
 
+        /// <summary>True for closed shapes and rectangular effects. These tools are
+        /// defined by a drag rectangle, rather than an unrestricted freehand path.</summary>
+        static bool IsRegionShape(Tool tool)
+        {
+            return tool == Tool.Rectangle || tool == Tool.Ellipse || tool == Tool.Triangle ||
+                   tool == Tool.Diamond || tool == Tool.Mosaic || tool == Tool.Spotlight;
+        }
+
+        bool PointHitsStroke(PointF screen, Stroke s)
+        {
+            if (s == null || s.Points.Count == 0) return false;
+            RectangleF bounds = StrokeRect(s);
+            float tolerance = Math.Max(6f, s.Width * 1.8f + 5f);
+            if (s.Tool == Tool.StepNumber)
+                tolerance = Math.Max(tolerance, _cfg.StepBadgeSize * 0.6f);
+            bounds.Inflate(tolerance, tolerance);
+            if (!bounds.Contains(screen)) return false;
+
+            if (IsRegionShape(s.Tool) || s.Tool == Tool.Text || s.Tool == Tool.StepNumber)
+                return true; // A bounded hit test is sufficient and predictable here.
+
+            float limit = tolerance;
+            for (int i = 0; i < s.Points.Count; i++)
+            {
+                if (s.Points.Count == 1)
+                    return DistanceSquared(screen, s.Points[0]) <= limit * limit;
+                if (i + 1 < s.Points.Count &&
+                    DistanceToSegmentSquared(screen, s.Points[i], s.Points[i + 1]) <= limit * limit)
+                    return true;
+            }
+            return false;
+        }
+
+        static float DistanceSquared(PointF a, PointF b)
+        {
+            float x = a.X - b.X, y = a.Y - b.Y;
+            return x * x + y * y;
+        }
+
+        static float DistanceToSegmentSquared(PointF p, PointF a, PointF b)
+        {
+            float dx = b.X - a.X, dy = b.Y - a.Y;
+            if (dx == 0 && dy == 0) return DistanceSquared(p, a);
+            float t = ((p.X - a.X) * dx + (p.Y - a.Y) * dy) / (dx * dx + dy * dy);
+            t = Math.Max(0f, Math.Min(1f, t));
+            return DistanceSquared(p, new PointF(a.X + t * dx, a.Y + t * dy));
+        }
+
+        void EraseAt(PointF screen)
+        {
+            // Remove only the topmost hit for one drag segment. This preserves the
+            // order of every other annotation, so Redo remains deterministic.
+            for (int i = _strokes.Count - 1; i >= 0; i--)
+            {
+                Stroke s = _strokes[i];
+                if (s.Pinned || !PointHitsStroke(screen, s)) continue;
+                s.HistoryIndex = i;
+                _strokes.RemoveAt(i);
+                _redo.Add(s);
+                _eraseChanged = true;
+                break;
+            }
+        }
+
         /// <summary>Restores the most recently undone stroke, if any.</summary>
         public void Redo()
         {
             if (_redo.Count == 0) return;
             Stroke s = _redo[_redo.Count - 1];
             _redo.RemoveAt(_redo.Count - 1);
-            _strokes.Add(s);
+            int index = s.HistoryIndex < 0 ? _strokes.Count
+                : Math.Min(s.HistoryIndex, _strokes.Count);
+            _strokes.Insert(index, s);
 
             // Keep the badge high-water mark above anything currently placed, so
             // redoing a badge does not make the next one reuse its number.
@@ -2781,6 +2964,15 @@ namespace ScreenPen
                 return;
             }
 
+            if (use == Tool.Eraser)
+            {
+                _drawing = true;
+                _eraseChanged = false;
+                EraseAt(screenPt);
+                Invalidate();
+                return;
+            }
+
             _current = MakeStroke(use);
             _current.Points.Add(screenPt);
             _dragStart = screenPt;
@@ -2801,6 +2993,17 @@ namespace ScreenPen
                 _current.Points.Add(_dragStart);
                 _current.Points.Add(screenPt);
             }
+        }
+
+        /// <summary>Test seam: exercise erasing with a real drag path.</summary>
+        public void TestEraseDrag(PointF from, PointF to)
+        {
+            SetTool(Tool.Eraser);
+            TestBeginStroke(from);
+            for (int i = 1; i <= 12; i++)
+                TestExtendStroke(new PointF(from.X + (to.X - from.X) * i / 12f,
+                                            from.Y + (to.Y - from.Y) * i / 12f));
+            TestEndStroke();
         }
 
         /// <summary>Finishes the in-progress stroke, mirroring OnMouseUp.</summary>
@@ -3023,10 +3226,13 @@ namespace ScreenPen
             {
                 if (_edgeTimer != null) { _edgeTimer.Stop(); _edgeTimer.Dispose(); _edgeTimer = null; }
                 if (_followTimer != null) { _followTimer.Stop(); _followTimer.Dispose(); _followTimer = null; }
+                if (_followBurstTimer != null) { _followBurstTimer.Stop(); _followBurstTimer.Dispose(); _followBurstTimer = null; }
                 try { Native.SetExcludedFromCapture(Handle, false); } catch { }
                 if (_backdrop != null) { _backdrop.Dispose(); _backdrop = null; }
                 if (_brushPointer != null) { _brushPointer.Dispose(); _brushPointer = null; }
                 if (_hudShadowCache != null) { _hudShadowCache.Dispose(); _hudShadowCache = null; }
+                if (_hudFont != null) { _hudFont.Dispose(); _hudFont = null; }
+                if (_hudBoldFont != null) { _hudBoldFont.Dispose(); _hudBoldFont = null; }
                 // Drop the memo so nothing can outlive the strokes it references.
                 InvalidateDensifyCache();
                 foreach (Pin p in _pins) if (p.Image != null) p.Image.Dispose();

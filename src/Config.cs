@@ -33,7 +33,9 @@ namespace ScreenPen
         /// <summary>Drag a bounded triangle.</summary>
         Triangle = 10,
         /// <summary>Drag a bounded diamond.</summary>
-        Diamond = 11
+        Diamond = 11,
+        /// <summary>Click or drag to remove whole annotations under the pointer.</summary>
+        Eraser = 12
     }
 
     /// <summary>Arrow head/body shape for <see cref="Tool.Arrow"/>.</summary>
@@ -95,6 +97,10 @@ namespace ScreenPen
         /// does not renumber the ones after it.
         /// </summary>
         public int StepIndex;
+
+        /// <summary>Last position in the live annotation list. Used only to restore
+        /// an erased stroke without changing its visual stacking order.</summary>
+        public int HistoryIndex = -1;
     }
 
     /// <summary>
@@ -137,6 +143,8 @@ namespace ScreenPen
         public string TriangleKey = "U";
         /// <summary>Diamond tool key.</summary>
         public string DiamondKey = "D";
+        /// <summary>Erase annotations under the pointer.</summary>
+        public string EraserKey = "G";
         public string TextKey = "T";
         public string MosaicKey = "M";
         public string SpotlightKey = "K";
@@ -488,6 +496,7 @@ namespace ScreenPen
             if (string.IsNullOrWhiteSpace(ArrowKey)) { def = def ?? new Settings(); ArrowKey = def.ArrowKey; }
             if (string.IsNullOrWhiteSpace(TriangleKey)) { def = def ?? new Settings(); TriangleKey = def.TriangleKey; }
             if (string.IsNullOrWhiteSpace(DiamondKey)) { def = def ?? new Settings(); DiamondKey = def.DiamondKey; }
+            if (string.IsNullOrWhiteSpace(EraserKey)) { def = def ?? new Settings(); EraserKey = def.EraserKey; }
             if (string.IsNullOrWhiteSpace(TextKey)) { def = def ?? new Settings(); TextKey = def.TextKey; }
             if (string.IsNullOrWhiteSpace(MosaicKey)) { def = def ?? new Settings(); MosaicKey = def.MosaicKey; }
             if (string.IsNullOrWhiteSpace(SpotlightKey)) { def = def ?? new Settings(); SpotlightKey = def.SpotlightKey; }
@@ -516,6 +525,7 @@ namespace ScreenPen
             if (MatchesToolKey(ArrowKey, code)) return Tool.Arrow;
             if (MatchesToolKey(TriangleKey, code)) return Tool.Triangle;
             if (MatchesToolKey(DiamondKey, code)) return Tool.Diamond;
+            if (MatchesToolKey(EraserKey, code)) return Tool.Eraser;
             if (MatchesToolKey(TextKey, code)) return Tool.Text;
             if (MatchesToolKey(MosaicKey, code)) return Tool.Mosaic;
             if (MatchesToolKey(SpotlightKey, code)) return Tool.Spotlight;

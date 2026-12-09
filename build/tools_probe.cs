@@ -103,8 +103,24 @@ class ToolsProbe
         Settings cfg = new Settings();
         cfg.ScrollFollowEnabled = true;   // must not matter for rendering
 
+        // The overlay freezes whatever is on the desktop as its canvas, so every
+        // measurement below depends on the desktop. That made the mosaic check
+        // flaky: the mosaic blocks up local detail, and a blank white page has
+        // none, so it "correctly" changed nothing (0.009%) and the probe failed
+        // for a reason that had nothing to do with the renderer.
+        //
+        // Paint a high-frequency checkerboard first and the canvas is the same on
+        // every machine, every run.
+        Checkerboard bg = new Checkerboard();
+        bg.Show();
+        Application.DoEvents();
+        System.Threading.Thread.Sleep(250);
+        Application.DoEvents();
+
         OverlayForm ov = new OverlayForm(cfg, delegate { return new Size(32, 32); });
         ov.ActivateOverlay(false);
+        bg.Hide();
+        bg.Dispose();
         Application.DoEvents();
         System.Threading.Thread.Sleep(400);
         Application.DoEvents();
@@ -277,6 +293,19 @@ class ToolsProbe
               "pen keeps the full freehand path",
               "points=" + ov.LastStrokePointCountForTest());
 
+        Console.WriteLine("\n--- eraser ---");
+        ov.Clear();
+        ov.TestStrokeDrag(Tool.Pen, new PointF(300, 300), new PointF(400, 360));
+        ov.TestStrokeDrag(Tool.Pen, new PointF(600, 300), new PointF(700, 360));
+        Check(ov.StrokeCount == 2, "two strokes before erasing", "count=" + ov.StrokeCount);
+        ov.TestEraseDrag(new PointF(320, 315), new PointF(380, 350));
+        Check(ov.StrokeCount == 1, "the eraser removes only the hit stroke",
+              "count=" + ov.StrokeCount);
+        Check(ov.CanRedo, "erased annotation can be restored", "CanRedo=" + ov.CanRedo);
+        ov.Redo();
+        Check(ov.StrokeCount == 2, "redo restores the erased stroke",
+              "count=" + ov.StrokeCount);
+
         ov.Clear();
         Check(ov.StrokeCount == 0, "clear removes every stroke",
               "strokes=" + ov.StrokeCount);
@@ -292,5 +321,51 @@ class ToolsProbe
         }
         Console.WriteLine(fails + " TOOL CHECK(S) FAILED");
         return 1;
+    }
+}
+
+/// <summary>
+/// A full-screen high-frequency checkerboard, used only as a deterministic
+/// backdrop for the tool probes.
+///
+/// The mosaic tool replaces an area with flat blocks, so it can only be seen to
+/// do anything if the area it covers has detail to begin with. Measuring against
+/// whatever the machine happened to be showing made the check depend on the
+/// wallpaper: a blank page scored 0.009% and failed.
+/// </summary>
+sealed class Checkerboard : Form
+{
+    const int Cell = 8;
+
+    public Checkerboard()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        ShowInTaskbar = false;
+        TopMost = true;
+        Bounds = Native.VirtualScreen();
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.UserPaint, true);
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        using (SolidBrush a = new SolidBrush(Color.FromArgb(40, 60, 90)))
+        using (SolidBrush b = new SolidBrush(Color.FromArgb(220, 225, 235)))
+        {
+            for (int y = 0; y < ClientSize.Height; y += Cell)
+            {
+                for (int x = 0; x < ClientSize.Width; x += Cell)
+                {
+                    SolidBrush brush = (((x / Cell) + (y / Cell)) & 1) == 0 ? a : b;
+                    g.FillRectangle(brush, x, y, Cell, Cell);
+                }
+            }
+        }
     }
 }

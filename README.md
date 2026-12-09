@@ -5,7 +5,7 @@
 双击即用，无外部依赖，不写注册表（开机自启除外）。
 
 - 程序文件：`dist\ScreenPen.exe`（328 KB，单文件）
-- 配置文件：`dist\ScreenPen.settings.json`（与 EXE 同目录，绿色便携，92 个键）
+- 配置文件：`dist\ScreenPen.settings.json`（与 EXE 同目录，绿色便携，95 个键）
 
 **标注工具**：画笔、直线、矩形、椭圆、箭头（直/弧/折三种样式）、文字、马赛克、聚光灯、
 荧光笔、序号标记 —— 全部支持多级撤销 / 重做。
@@ -51,6 +51,8 @@
 | 按键 | 功能 |
 | --- | --- |
 | `P` / `L` / `R` / `O` / `A` | 切换 **画笔 / 直线 / 矩形 / 椭圆 / 箭头** |
+| `U` / `D` | **三角形 / 菱形** |
+| `G` | **橡皮擦**（拖动擦掉指针划过的标注） |
 | `T` | **文字标注**（点一下出现输入框；`Enter` 或点击别处**确认**，`Esc` **取消**这次输入） |
 | `M` | **马赛克**（拖动涂抹打码） |
 | `K` | **聚光灯**（高亮鼠标周围，其余区域压暗） |
@@ -494,6 +496,13 @@
   跨屏时看起来大小不变。
 - **始终置顶但会自我重申**：Windows 的置顶窗口按"最后一次置顶的时间"排序，
   所以它每秒重新置顶一次，免得被后来的窗口压住。
+- **圆圈跑在自己的线程上**：这是必须的，不是洁癖。跟随循环用的是 `WM_TIMER`，
+  而它是 Windows 里**优先级最低的消息**——只有线程消息队列空了才会被合成。
+  画笔模式的全屏覆盖层光是处理"鼠标在上面移动"就要吃掉整条 UI 线程，
+  队列永远不空，定时器干脆不触发。实测（从另一个进程轮询圆圈窗口的位置）：
+  不开画笔模式时循环周期 15.6 ms；开着画笔模式、鼠标以 125 Hz 移动时，
+  1.5 秒里只走了 1 帧——圆圈不是慢，是**冻住了**。
+  把整个浮标搬到独立线程后，队列天然是空的，两种情况下都是 15.6 ms。
 - 默认**关闭**：不占 CPU，也不打扰平时使用。
 
 ---
@@ -578,7 +587,7 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
 
 ---
 
-## 十二、配置文件（完整 92 键）
+## 十二、配置文件（完整 95 键）
 
 文件位置：**与 EXE 同目录** 的 `ScreenPen.settings.json`
 
@@ -608,6 +617,9 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
   "RectKey":          "R",
   "EllipseKey":       "O",
   "ArrowKey":         "A",
+  "TriangleKey":      "U",
+  "DiamondKey":       "D",
+  "EraserKey":        "G",            // 橡皮擦
   "TextKey":          "T",            // 文字标注
   "MosaicKey":        "M",            // 马赛克
   "SpotlightKey":     "K",            // 聚光灯
@@ -845,22 +857,23 @@ powershell -ExecutionPolicy Bypass -File build\build.ps1
 
 ### 自动化测试
 
-**一条命令跑完全部 23 个进程内探针**（推荐）：
+**一条命令跑完全部 24 个进程内探针**（推荐）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build\run_probes.ps1
 ```
 
-其中 6 个是最近两轮新增功能的专项探针：
+其中 7 个是最近两轮新增功能的专项探针：
 
 | 探针 | 验证的事 |
 | --- | --- |
 | `gif_delta_probe` | 帧延时回填与 `NETSCAPE2.0` 循环块真的写进了 GIF 字节里 |
 | `gif_ocr_probe` | GIF 延时/循环/合并帧 + OCR 识别、放大、坐标换算、工作线程超时 |
 | `gif_recorder_probe` | 录制真的采样、写出的 GIF 可被独立解码、时长上限、取消、红框不入画 |
-| `ocr_gif_wiring_probe` | `RegionAction` 取值稳定、工具条有全部 6 个按钮且点击落到正确动作、`O`/`G` 按键、92 键读写 |
+| `ocr_gif_wiring_probe` | `RegionAction` 取值稳定、工具条有全部 6 个按钮且点击落到正确动作、`O`/`G` 按键、95 键读写 |
 | `ux_fix_probe` | 四个反馈问题的回归：工具条入口、选区移动/8 把手缩放与边界钳制、GIF 结果窗口路径可见、滚轮穿透与穿透撤销、`Esc` 停止录制的真实按键到达 |
-| `cursor_probe` | **鼠标浮标**：平滑曲线单调且 0 值紧贴指针、圆的像素（中心填充/半径处描边/四角全透明）、从真实 HWND 读出的 `LAYERED`/`TRANSPARENT`/`NOACTIVATE`、嵌套 Suspend/Resume、预览用草稿值、截图期间圆圈确实不在屏上、涟漪是环不是盘且会过期、92 键读写与设置页双向绑定 |
+| `cursor_probe` | **鼠标浮标**：平滑曲线单调且 0 值紧贴指针、圆的像素（中心填充/半径处描边/四角全透明）、从真实 HWND 读出的 `LAYERED`/`TRANSPARENT`/`NOACTIVATE`、嵌套 Suspend/Resume、预览用草稿值、截图期间圆圈确实不在屏上、涟漪是环不是盘且会过期、95 键读写与设置页双向绑定 |
+| `spotlag_probe` | **浮标不会掉队**：跑真的 `Application.Run` 消息循环（不是 `DoEvents` 空转），另一条线程按 125 Hz 移动鼠标、UI 线程同时在覆盖层上重绘，测跟随循环的实际周期；并断言循环跑在独立线程上，防止有人把它挪回 UI 线程 |
 
 **可行性探针**（4 个，38 条断言）——回答"某个候选功能在本机到底能不能做"，
 它们**不编译程序源码**，是《ScreenPen功能增强调研报告.md》里每条结论的可复现证据：
@@ -889,11 +902,17 @@ D:\Miniconda3\envs\py312\python.exe build\verify_resize.py  # 设置窗口可调
 D:\Miniconda3\envs\py312\python.exe build\verify_upgrade.py # 各工具绘制结果 + 区域截图 + 剪贴板
 D:\Miniconda3\envs\py312\python.exe build\verify_readme.py  # 本文档与真实配置一致性
 D:\Miniconda3\envs\py312\python.exe build\verify_cursor_live.py # 浮标真的画在真实桌面上
+D:\Miniconda3\envs\py312\python.exe build\verify_spot_sync.py   # 浮标会不会跟不上鼠标（开/关画笔模式各测一次）
 ```
 
 > `verify_cursor_live.py` 会**临时改写配置、启动程序、移动鼠标、抓屏**，跑完把配置和
 > 鼠标位置都还原。它用**另一个进程**的 GDI 抓屏（不走本程序的捕获路径），
 > 因为本程序的捕获路径会**故意先藏起圆圈**——用自己去验自己等于什么都没验。
+
+> `verify_spot_sync.py` 量的是"圆圈离鼠标多远"：把鼠标按 10 px 一步横向拖动，
+> 每一步立刻抓屏找圆圈，算出偏移。**关掉画笔模式和开着画笔模式各拖一次**，
+> 两个数字必须一样——不一样就是掉队了。它还会顺带确认圆圈在**静止时**正好落在
+> 指针上，这样"偏移"就只能解释成延迟，而不是画错了地方。
 
 > ⚠️ **`verify_ui.py` 不会自己截图**，它读 `capture_ui.py` 上一步生成的 PNG。
 > 改了界面却只跑 `verify_ui.py`，它会拿旧图给你一个毫无意义的满分。
