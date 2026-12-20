@@ -481,7 +481,7 @@ static class CursorProbe
         {
             f.PromptOverride = delegate { return DialogResult.Yes; };
 
-            Check(f.HasPageForTest("浮标"), "the dialog has a 浮标 page", "");
+            Check(f.HasPageForTest("鼠标"), "the dialog has a 鼠标 page (浮标 + 侧键)", "");
             Check(f.NavCountForTest == 7, "the nav rail lists 7 pages",
                   f.NavCountForTest.ToString());
             Check(f.SpotHotkeyForTest == "Ctrl+Alt+F8", "the 浮标 hotkey row shows the value",

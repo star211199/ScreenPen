@@ -19,13 +19,16 @@ namespace ScreenPen
     public sealed class SettingsForm : Form
     {
         // ---- palette --------------------------------------------------------
-        static readonly Color Bg = Color.FromArgb(255, 24, 26, 32);
-        static readonly Color Card = Color.FromArgb(255, 34, 37, 45);
-        static readonly Color CardAlt = Color.FromArgb(255, 41, 45, 54);
-        static readonly Color Border = Color.FromArgb(255, 56, 61, 72);
-        static readonly Color TextMain = Color.FromArgb(255, 236, 238, 242);
-        static readonly Color TextSub = Color.FromArgb(255, 148, 156, 172);
-        static readonly Color Accent = Color.FromArgb(255, 232, 160, 0);
+        // One palette for the whole app (settings + tray + custom controls);
+        // see SettingsTheme.cs. These aliases keep the hundreds of existing
+        // references below working while the values live in exactly one place.
+        static readonly Color Bg = Theme.Bg;
+        static readonly Color Card = Theme.Card;
+        static readonly Color CardAlt = Theme.CardAlt;
+        static readonly Color Border = Theme.Border;
+        static readonly Color TextMain = Theme.TextMain;
+        static readonly Color TextSub = Theme.TextSub;
+        static readonly Color Accent = Theme.Accent;
 
         readonly Settings _cfg;
         readonly Func<Keys, bool> _hotkeyTester;
@@ -34,6 +37,13 @@ namespace ScreenPen
         // ---- live controls --------------------------------------------------
         Panel _nav;
         Panel _content;
+        TextBox _searchBox;
+        ListBox _searchResults;
+        int _navCursorY;
+        bool _dirty;
+        readonly Dictionary<string, Point> _pageScroll = new Dictionary<string, Point>();
+        readonly Dictionary<string, Label> _pageTitles = new Dictionary<string, Label>();
+        readonly Dictionary<string, Label> _pageSubtitles = new Dictionary<string, Label>();
         readonly List<Button> _navButtons = new List<Button>();
         readonly Dictionary<string, Panel> _pages = new Dictionary<string, Panel>();
         string _currentPage = "快捷键";
@@ -48,7 +58,7 @@ namespace ScreenPen
         // OCR
         CheckBox _chkOcrCopy, _chkOcrLines;
         NumericUpDown _numOcrUpscale;
-        ComboBox _cmbOcrLang;
+        DarkComboBox _cmbOcrLang;
         // GIF
         NumericUpDown _numGifFps, _numGifMax, _numGifCountdown;
         CheckBox _chkGifBorder, _chkGifLoop, _chkGifSkip;
@@ -58,7 +68,11 @@ namespace ScreenPen
         NumericUpDown _numSpotRadius, _numSpotRing, _numSpotSmooth;
         NumericUpDown _numSpotFillAlpha, _numSpotRingAlpha, _numRippleSize;
         TrackBar _spotRadiusTrack;
-        Button _btnSpotFill, _btnSpotRing, _btnRippleLeft, _btnRippleRight, _btnRippleMiddle;
+        ColorSwatchButton _btnSpotFill, _btnSpotRing, _btnRippleLeft, _btnRippleRight, _btnRippleMiddle;
+        // Mouse side buttons (copy/paste remap)
+        CheckBox _chkSideButtons, _chkSideSwapped;
+        Label _lblSideMapping, _sideTestLabel;
+        Panel _sideTestPad;
 
         /// <summary>
         /// Every configurable key in dialog order. It is built while the pages
@@ -149,6 +163,12 @@ namespace ScreenPen
         internal void SetRippleSizeForTest(int v) { _numRippleSize.Value = Clamp(v, _numRippleSize); }
         internal void SetSpotHotkeyForTest(string k) { _hkSpot.Text = k; }
 
+        // ---- 鼠标侧键 -------------------------------------------------------
+        internal bool SideButtonsEnabledForTest { get { return _chkSideButtons.Checked; } }
+        internal bool SideButtonsSwappedForTest { get { return _chkSideSwapped.Checked; } }
+        internal void SetSideButtonsEnabledForTest(bool v) { _chkSideButtons.Checked = v; }
+        internal void SetSideButtonsSwappedForTest(bool v) { _chkSideSwapped.Checked = v; }
+
         /// <summary>Test seam: whether a nav entry with this caption exists.</summary>
         internal bool HasPageForTest(string name) { return _pages.ContainsKey(name); }
 
@@ -193,15 +213,17 @@ namespace ScreenPen
         CheckBox _chkStartup, _chkTray, _chkMinimized;
         CheckBox _chkAutoSave, _chkSound;
         TextBox _txtFolder;
-        ComboBox _cmbFormat;
+        DarkComboBox _cmbFormat;
 
         // Tier-1 additions.
         NumericUpDown _numHighlightAlpha, _numStepBadge, _numPickerLoupe, _numPickerZoom;
-        ComboBox _cmbArrowStyle;
+        DarkComboBox _cmbArrowStyle;
         CheckBox _chkStepPersistent;
         CheckBox _chkBeautify, _chkBeautifyShadow;
         NumericUpDown _numBeautifyPad, _numBeautifyRadius;
-        Button _btnBeautifyColor1, _btnBeautifyColor2;
+        ColorSwatchButton _btnBeautifyColor1, _btnBeautifyColor2;
+        Button _btnBeautifySwap;
+        Button _btnBrowse;
 
         Label _status;
 
@@ -251,6 +273,10 @@ namespace ScreenPen
             BuildPages();
             ShowPage("快捷键");
             LoadDraftIntoControls();
+            StyleControlsRecursive(this);
+            AttachDirtyTracking();
+            RefreshEnabledStates();
+            RefreshStatusLine();
 
             // Size is applied *after* the control tree exists. Setting it
             // earlier lets docked/auto-scrolled children reflow the form back
@@ -346,6 +372,9 @@ namespace ScreenPen
             base.OnResize(e);
             if (!_ready) return;
             LayoutFooter();
+            Panel current;
+            if (_pages.TryGetValue(_currentPage, out current))
+                CenterCardColumn(current);
             RefreshScrollExtents();
         }
 
@@ -497,9 +526,16 @@ namespace ScreenPen
             foreach (Panel page in _pages.Values)
             {
                 int bottom = 0;
+                int right = 0;
                 foreach (Control c in page.Controls)
+                {
                     if (c.Bottom > bottom) bottom = c.Bottom;
-                page.AutoScrollMinSize = new Size(0, bottom + PagePadY);
+                    if (c.Right > right) right = c.Right;
+                }
+                // Width matters once the column is centred: at the minimum
+                // window width the cards are wider than the viewport and
+                // must remain reachable by horizontal scrolling.
+                page.AutoScrollMinSize = new Size(right + PagePadX, bottom + PagePadY);
             }
         }
 
@@ -623,7 +659,7 @@ namespace ScreenPen
 
             Label sub = new Label
             {
-                Text = "屏幕画笔 · 实时缩放 · 截图",
+                Text = "屏幕画笔 · 截图 · 实时缩放 · 鼠标工具",
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 ForeColor = TextSub,
                 AutoSize = true,
@@ -667,7 +703,7 @@ namespace ScreenPen
             _btnCancel = MakeButton("取消", false);
             _btnCancel.Size = new Size(88, 32);
             _btnCancel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            _btnCancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
+            _btnCancel.Click += (s, e) => CancelWithConfirm();
             footer.Controls.Add(_btnCancel);
 
             _btnOk = MakeButton("保存设置", true);
@@ -694,13 +730,59 @@ namespace ScreenPen
             Label navTitle = new Label
             {
                 Text = "设置",
-                Font = new Font("Microsoft YaHei UI", 8.5f),
-                ForeColor = TextSub,
-                Location = new Point(20, 16),
+                Font = Theme.Ui(11f, FontStyle.Bold),
+                ForeColor = TextMain,
+                Location = new Point(20, 14),
                 AutoSize = true,
                 BackColor = Color.Transparent
             };
             _nav.Controls.Add(navTitle);
+
+            Label navVersion = new Label
+            {
+                Text = "v1.2.0",
+                Font = Theme.Ui(8.5f),
+                ForeColor = Accent,
+                Location = new Point(150, 18),
+                AutoSize = true,
+                BackColor = Color.Transparent
+            };
+            _nav.Controls.Add(navVersion);
+
+            // Search across every setting by name/keyword and jump to its
+            // page. With ~97 settings, "which page was that on?" was the
+            // single most common navigation cost in the old dialog.
+            _searchBox = new TextBox
+            {
+                Bounds = new Rectangle(14, 46, NavButtonWidth - 8, 30),
+                BackColor = Theme.InputBg,
+                ForeColor = TextMain,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = Theme.Ui(9.5f)
+            };
+            SetCueBanner(_searchBox, "搜索设置，如：侧键 / 复制");
+            _searchBox.TextChanged += (s, e) => RefreshSearchResults();
+            _searchBox.KeyDown += SearchBoxKeyDown;
+            _nav.Controls.Add(_searchBox);
+
+            _searchResults = new ListBox
+            {
+                Bounds = new Rectangle(14, 80, NavButtonWidth - 8, 240),
+                BackColor = Card,
+                ForeColor = TextMain,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = Theme.Ui(9f),
+                ItemHeight = 26,
+                Visible = false
+            };
+            _searchResults.Click += (s, e) => ActivateSearchResult();
+            _searchResults.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) ActivateSearchResult();
+            };
+            _nav.Controls.Add(_searchResults);
+            _searchResults.BringToFront();
+            _navCursorY = 92;
 
             // ---- content host ----
             // AutoScroll is off here because each page scrolls itself (see
@@ -729,30 +811,48 @@ namespace ScreenPen
         /// background, an accent-coloured label, and a painted accent bar. That
         /// removes the whole font-fallback failure mode.
         /// </summary>
-        void AddNav(string name)
+        void AddNavGroup(string text)
         {
-            int index = _navButtons.Count;
+            Label g = new Label
+            {
+                Text = text,
+                Font = Theme.Ui(8f, FontStyle.Bold),
+                ForeColor = Theme.TextFaint,
+                Location = new Point(20, _navCursorY + 6),
+                AutoSize = true,
+                BackColor = Color.Transparent
+            };
+            _nav.Controls.Add(g);
+            _navCursorY += 28;
+        }
+
+        void AddNav(string name, string description)
+        {
             Button b = new Button
             {
                 Text = name,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Padding = new Padding(22, 0, 0, 0),
+                AccessibleName = name,
+                AccessibleDescription = description,
+                TextAlign = ContentAlignment.TopLeft,
+                Padding = new Padding(18, 7, 0, 0),
                 FlatStyle = FlatStyle.Flat,
-                Bounds = new Rectangle(10, 44 + index * 46, NavButtonWidth, 40),
+                Bounds = new Rectangle(10, _navCursorY, NavButtonWidth, 50),
                 BackColor = Color.Transparent,
                 ForeColor = TextSub,
-                Font = new Font("Microsoft YaHei UI", 10f),
+                Font = Theme.Ui(10.5f),
                 Cursor = Cursors.Hand,
                 Tag = name,
                 UseVisualStyleBackColor = false
             };
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = CardAlt;
+            b.FlatAppearance.MouseDownBackColor = Theme.AccentSoft;
             b.Click += (s, e) => ShowPage(name);
             b.Paint += NavButtonPaint;
             _nav.Controls.Add(b);
             b.BringToFront();
             _navButtons.Add(b);
+            _navCursorY += 56;
         }
 
         /// <summary>Width of one navigation button.</summary>
@@ -767,14 +867,36 @@ namespace ScreenPen
         {
             Button b = sender as Button;
             if (b == null) return;
-            if ((string)b.Tag != _currentPage) return;
-
-            using (SolidBrush br = new SolidBrush(Accent))
-                e.Graphics.FillRectangle(br, 0, 6, 3, b.Height - 12);
+            bool on = (string)b.Tag == _currentPage;
+            if (on)
+            {
+                using (SolidBrush br = new SolidBrush(Accent))
+                    e.Graphics.FillRectangle(br, 0, 8, 3, b.Height - 16);
+            }
+            string desc = b.AccessibleDescription;
+            if (!string.IsNullOrEmpty(desc))
+            {
+                using (Font f = Theme.Ui(8f))
+                {
+                    TextRenderer.DrawText(e.Graphics, desc, f,
+                        new Rectangle(19, 30, b.Width - 26, 18),
+                        on ? TextSub : Theme.TextFaint,
+                        TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                }
+            }
         }
 
         void ShowPage(string name)
         {
+            // Remember where the user was scrolled to on the page they are
+            // leaving; detaching/reattaching used to reset every page to the
+            // top, which made comparing two settings on long pages painful.
+            Panel leaving;
+            if (_currentPage != null && _pages.TryGetValue(_currentPage, out leaving)
+                && _content.Controls.Contains(leaving))
+            {
+                _pageScroll[_currentPage] = leaving.AutoScrollPosition;
+            }
             _currentPage = name;
             Panel target;
             bool found = _pages.TryGetValue(name, out target);
@@ -793,15 +915,51 @@ namespace ScreenPen
                 if (!_content.Controls.Contains(target)) _content.Controls.Add(target);
                 target.Visible = true;
                 target.BringToFront();
+                CenterCardColumn(target);
+                Point saved;
+                if (_pageScroll.TryGetValue(name, out saved))
+                {
+                    // AutoScrollPosition reads negative and writes positive.
+                    target.AutoScrollPosition = new Point(-saved.X, -saved.Y);
+                }
             }
 
             foreach (Button b in _navButtons)
             {
                 bool on = (string)b.Tag == name;
-                b.BackColor = on ? Card : Color.Transparent;
-                b.ForeColor = on ? Accent : TextSub;
-                b.Font = new Font("Microsoft YaHei UI", 10f, on ? FontStyle.Bold : FontStyle.Regular);
-                b.Invalidate();     // repaint the accent bar
+                b.BackColor = on ? Theme.AccentSoft : Color.Transparent;
+                b.ForeColor = on ? TextMain : TextSub;
+                b.Invalidate();     // repaint the accent bar + description
+            }
+            RefreshStatusLine();
+        }
+
+        /// <summary>
+        /// Centres the card column in the visible page instead of pinning it
+        /// to the left with a growing band of dead background on the right
+        /// when the window is widened or maximised.
+        /// </summary>
+        void CenterCardColumn(Panel page)
+        {
+            if (page == null) return;
+            int pageW = page.ClientSize.Width;
+            if (pageW <= 0) return;
+            foreach (Control c in page.Controls)
+            {
+                Panel card = c as Panel;
+                if (card == null) continue;
+                int left = (pageW - card.Width) / 2;
+                int minLeft = (int)Math.Round(PagePadX * _dpiScale);
+                card.Left = Math.Max(minLeft, left);
+            }
+            Label title, sub;
+            if (_pageTitles.TryGetValue(_currentPage, out title) && title != null)
+            {
+                int left = Math.Max((int)Math.Round(PagePadX * _dpiScale),
+                                    (pageW - (int)Math.Round(CardWidth * _dpiScale)) / 2);
+                title.Left = left + 4;
+                if (_pageSubtitles.TryGetValue(_currentPage, out sub) && sub != null)
+                    sub.Left = left + 4;
             }
         }
 
@@ -821,6 +979,11 @@ namespace ScreenPen
         /// </summary>
         Panel NewPage(string name)
         {
+            return NewPage(name, "");
+        }
+
+        Panel NewPage(string name, string description)
+        {
             // Cards are parented straight to the page: an extra container Panel
             // adds no value here and brings a class of clipping/docking bugs.
             Panel page = new Panel
@@ -833,7 +996,42 @@ namespace ScreenPen
 
             _pages[name] = page;
             _currentBuildingPage = page;
-            _cardCursorY = 0;
+
+            // Page heading inside the scroll area: the window header never
+            // changes, so without this the only "where am I" signal was the
+            // nav highlight. Title + one-line summary, aligned with the
+            // card column by CenterCardColumn.
+            Label title = new Label
+            {
+                Text = name,
+                Font = Theme.Ui(16f, FontStyle.Bold),
+                ForeColor = TextMain,
+                AutoSize = true,
+                Location = new Point(PagePadX + 4, 4),
+                BackColor = Color.Transparent
+            };
+            page.Controls.Add(title);
+            _pageTitles[name] = title;
+
+            int top = 4 + title.PreferredHeight + 2;
+            if (!string.IsNullOrEmpty(description))
+            {
+                Label sub = new Label
+                {
+                    Text = description,
+                    Font = Theme.Ui(9f),
+                    ForeColor = TextSub,
+                    AutoSize = true,
+                    MaximumSize = new Size(CardWidth - 16, 0),
+                    Location = new Point(PagePadX + 4, top),
+                    BackColor = Color.Transparent
+                };
+                page.Controls.Add(sub);
+                _pageSubtitles[name] = sub;
+                top += sub.PreferredHeight + 4;
+            }
+            _currentPageTop = top + 10;
+            _cardCursorY = _currentPageTop;
             _cards = new List<Panel>();
             _cardContentTop = 52;
 
@@ -893,7 +1091,7 @@ namespace ScreenPen
         /// </summary>
         void FinishPage()
         {
-            int y = 0;
+            int y = _currentPageTop;
             foreach (Panel card in _cards)
             {
                 int needed = 0;
@@ -907,7 +1105,11 @@ namespace ScreenPen
                 // Never shrink below the height the author asked for, so a card
                 // that is mostly empty keeps the intended breathing room.
                 int authored = card.Tag is int ? (int)card.Tag : 0;
-                card.Height = Math.Max(Math.Max(needed, authored), 60);
+                // The authored height is a hint, not a floor to defend: when
+                // the content measures shorter, keep at most a little
+                // breathing room instead of a tall empty band.
+                int floor = Math.Min(authored, needed + 28);
+                card.Height = Math.Max(Math.Max(needed, floor), 60);
                 card.Top = y;
                 y += card.Height + CardGap;
             }
@@ -959,6 +1161,11 @@ namespace ScreenPen
                 cards.Sort(delegate(Panel a, Panel b) { return a.Top.CompareTo(b.Top); });
 
                 int y = 0;
+                foreach (Control c in page.Controls)
+                {
+                    if (c is Panel) continue;
+                    if (c.Bottom + 12 > y) y = c.Bottom + 12;
+                }
                 foreach (Panel card in cards)
                 {
                     int needed = 0;
@@ -972,8 +1179,10 @@ namespace ScreenPen
                     // The authored floor is a 96 DPI figure, so it scales too.
                     int authored = card.Tag is int
                         ? (int)Math.Round((int)card.Tag * _dpiScale) : 0;
+                    int floor = Math.Min(authored,
+                        needed + (int)Math.Round(28 * _dpiScale));
 
-                    card.Height = Math.Max(Math.Max(needed, authored), 60);
+                    card.Height = Math.Max(Math.Max(needed, floor), 60);
                     card.Top = y;
                     y += card.Height + (int)Math.Round(CardGap * _dpiScale);
                 }
@@ -984,6 +1193,10 @@ namespace ScreenPen
 
         /// <summary>The page whose cards are currently being built.</summary>
         Panel _currentBuildingPage;
+
+        /// <summary>Y where the first card starts on the page being built
+        /// (below its heading).</summary>
+        int _currentPageTop;
 
         // =====================================================================
         //  Reusable widgets
@@ -996,15 +1209,17 @@ namespace ScreenPen
                 Text = text,
                 FlatStyle = FlatStyle.Flat,
                 BackColor = primary ? Accent : CardAlt,
-                ForeColor = primary ? Color.FromArgb(255, 30, 30, 30) : TextMain,
-                Font = new Font("Microsoft YaHei UI", 9f, primary ? FontStyle.Bold : FontStyle.Regular),
+                ForeColor = primary ? Theme.OnAccent : TextMain,
+                Font = Theme.Ui(9.5f, primary ? FontStyle.Bold : FontStyle.Regular),
                 Cursor = Cursors.Hand,
                 UseVisualStyleBackColor = false
             };
             b.FlatAppearance.BorderSize = primary ? 0 : 1;
             b.FlatAppearance.BorderColor = Border;
             b.FlatAppearance.MouseOverBackColor = primary
-                ? Color.FromArgb(255, 245, 178, 20) : Border;
+                ? Theme.AccentHover : Theme.CardHover;
+            b.FlatAppearance.MouseDownBackColor = primary
+                ? Theme.AccentPressed : Border;
             return b;
         }
 
@@ -1075,14 +1290,31 @@ namespace ScreenPen
             // parent painting over the same region.
             card.Paint += (s, e) =>
             {
+                // Paint the page background first, then the rounded card on
+                // top: filling only the rounded path left the square corners
+                // in Card colour (BackColor had already painted them), so the
+                // "rounded" card was really a square with a curved outline.
+                using (SolidBrush bg = new SolidBrush(Bg))
+                    e.Graphics.FillRectangle(bg, 0, 0, card.Width, card.Height);
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                float radius = 12f * _dpiScale;
                 using (GraphicsPath gp = OverlayForm.RoundRect(
-                           new RectangleF(0.5f, 0.5f, card.Width - 1, card.Height - 1), 8))
+                           new RectangleF(0.5f, 0.5f, card.Width - 1, card.Height - 1), radius))
                 {
                     using (SolidBrush fill = new SolidBrush(Card))
                         e.Graphics.FillPath(fill, gp);
                     using (Pen p = new Pen(Border))
                         e.Graphics.DrawPath(p, gp);
+                    // Accent tick beside the heading, clipped to the card.
+                    Region oldClip = e.Graphics.Clip;
+                    e.Graphics.SetClip(gp);
+                    using (SolidBrush tick = new SolidBrush(Accent))
+                    {
+                        float tickH = 20f * _dpiScale;
+                        e.Graphics.FillRectangle(tick, 0, 16f * _dpiScale,
+                                                 3f * _dpiScale, tickH);
+                    }
+                    e.Graphics.Clip = oldClip;
                 }
             };
             _cardHost(card);
@@ -1183,7 +1415,7 @@ namespace ScreenPen
             public HotkeyBox()
             {
                 ReadOnly = true;
-                BackColor = CardAlt;
+                BackColor = Theme.InputBg;
                 ForeColor = TextMain;
                 BorderStyle = BorderStyle.FixedSingle;
                 Font = new Font("Consolas", 10f);
@@ -1247,13 +1479,13 @@ namespace ScreenPen
             protected override void OnEnter(EventArgs e)
             {
                 base.OnEnter(e);
-                BackColor = Color.FromArgb(255, 48, 53, 64);
+                BackColor = Theme.InputFocusBg;
             }
 
             protected override void OnLeave(EventArgs e)
             {
                 base.OnLeave(e);
-                BackColor = CardAlt;
+                BackColor = Theme.InputBg;
             }
         }
 
@@ -1263,26 +1495,29 @@ namespace ScreenPen
 
         void BuildPages()
         {
-            AddNav("快捷键");
-            AddNav("画笔");
-            AddNav("缩放");
-            AddNav("截图");
-            AddNav("浮标");
-            AddNav("常规");
-            AddNav("关于");
+            AddNavGroup("常用");
+            AddNav("快捷键", "全局与工具按键");
+            AddNav("画笔", "笔宽、颜色与工具");
+            AddNav("截图", "保存、美化、OCR、GIF");
+            AddNavGroup("工具");
+            AddNav("鼠标", "侧键复制粘贴 · 浮标");
+            AddNav("缩放", "实时放大镜");
+            AddNavGroup("系统");
+            AddNav("常规", "启动与跟随滚动");
+            AddNav("关于", "版本与说明");
 
             BuildHotkeyPage();
             BuildBrushPage();
-            BuildZoomPage();
             BuildShotPage();
-            BuildSpotPage();
+            BuildMousePage();
+            BuildZoomPage();
             BuildGeneralPage();
             BuildAboutPage();
         }
 
         void BuildHotkeyPage()
         {
-            NewPage("快捷键");
+            NewPage("快捷键", "点击输入框后直接按下组合键即可录制；冲突会即时提示。");
 
             Card2("全局快捷键",
                 "点击输入框后直接按下想要的组合键即可录制。按 Backspace/Delete 清空。\n" +
@@ -1475,7 +1710,7 @@ namespace ScreenPen
                 if (txt.Length == 0)
                 {
                     state.Text = b.Global ? "✗ 不能为空" : "未设置";
-                    state.ForeColor = Color.FromArgb(255, 240, 140, 90);
+                    state.ForeColor = Theme.Warning;
                     continue;
                 }
 
@@ -1483,7 +1718,7 @@ namespace ScreenPen
                 if (hk.IsEmpty || hk.Key == Keys.None)
                 {
                     state.Text = "✗ 无法识别";
-                    state.ForeColor = Color.FromArgb(255, 240, 100, 100);
+                    state.ForeColor = Theme.Danger;
                     continue;
                 }
 
@@ -1498,12 +1733,12 @@ namespace ScreenPen
                     if (mine)
                     {
                         state.Text = "⚠ 与其它项重复";
-                        state.ForeColor = Color.FromArgb(255, 240, 140, 90);
+                        state.ForeColor = Theme.Warning;
                     }
                     else
                     {
                         state.Text = "✗ 已被占用";
-                        state.ForeColor = Color.FromArgb(255, 240, 100, 100);
+                        state.ForeColor = Theme.Danger;
                     }
                     continue;
                 }
@@ -1511,20 +1746,20 @@ namespace ScreenPen
                 if (b.Global && hk.Modifiers() == 0 && !ModifierlessAllowed(hk.Key))
                 {
                     state.Text = "✗ 全局需加修饰键";
-                    state.ForeColor = Color.FromArgb(255, 240, 100, 100);
+                    state.ForeColor = Theme.Danger;
                     continue;
                 }
 
                 if (hk.Modifiers() == 0)
                 {
                     state.Text = "✓ 单键可用";
-                    state.ForeColor = Color.FromArgb(255, 90, 200, 120);
+                    state.ForeColor = Theme.Success;
                     continue;
                 }
                 bool ok = _hotkeyTester != null && _hotkeyTester(hk.Key);
                 state.Text = ok ? "✓ 可用" : "⚠ 可能被占用";
-                state.ForeColor = ok ? Color.FromArgb(255, 90, 200, 120)
-                                     : Color.FromArgb(255, 240, 140, 90);
+                state.ForeColor = ok ? Theme.Success
+                                     : Theme.Warning;
             }
 
             RefreshStatusLine();
@@ -1535,9 +1770,289 @@ namespace ScreenPen
         /// only feedback was a modal dialog on save, which is why a duplicate
         /// could sit unnoticed in a page the user was not even looking at.
         /// </summary>
+
+        // =====================================================================
+        //  Search, dirty tracking, dependency states (v1.2.0)
+        // =====================================================================
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr SendMessageW(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
+        static void SetCueBanner(TextBox box, string text)
+        {
+            // EM_SETCUEBANNER = 0x1501; placeholder text without a custom control.
+            try { SendMessageW(box.Handle, 0x1501, (IntPtr)1, text); }
+            catch { }
+        }
+
+        sealed class SearchEntry
+        {
+            public string Label;
+            public string Page;
+            public string Keywords;
+            public override string ToString() { return Label + "  ·  " + Page; }
+        }
+
+        static readonly SearchEntry[] SearchCatalog = new SearchEntry[]
+        {
+            new SearchEntry { Label = "鼠标侧键复制 / 粘贴", Page = "鼠标", Keywords = "侧键 复制 粘贴 xbutton 前进 后退 copy paste" },
+            new SearchEntry { Label = "交换两个侧键", Page = "鼠标", Keywords = "侧键 交换 对调" },
+            new SearchEntry { Label = "鼠标浮标", Page = "鼠标", Keywords = "浮标 圆圈 指针 录屏 演示" },
+            new SearchEntry { Label = "点击涟漪", Page = "鼠标", Keywords = "涟漪 点击 光环" },
+            new SearchEntry { Label = "全局快捷键", Page = "快捷键", Keywords = "热键 快捷键 标注 截图 缩放" },
+            new SearchEntry { Label = "工具快捷键", Page = "快捷键", Keywords = "画笔 直线 矩形 箭头 文字 橡皮" },
+            new SearchEntry { Label = "笔宽与调色板", Page = "画笔", Keywords = "笔宽 颜色 调色板 荧光笔 序号" },
+            new SearchEntry { Label = "箭头样式", Page = "画笔", Keywords = "箭头 实心 空心" },
+            new SearchEntry { Label = "区域截图保存方式", Page = "截图", Keywords = "截图 保存 复制 钉图 文件夹 格式 png jpg" },
+            new SearchEntry { Label = "截图美化", Page = "截图", Keywords = "美化 渐变 圆角 阴影 边距" },
+            new SearchEntry { Label = "取色器", Page = "截图", Keywords = "取色 颜色 hex" },
+            new SearchEntry { Label = "OCR 文字识别", Page = "截图", Keywords = "ocr 识别 文字 语言" },
+            new SearchEntry { Label = "GIF 录制", Page = "截图", Keywords = "gif 录制 帧率 倒计时" },
+            new SearchEntry { Label = "实时缩放", Page = "缩放", Keywords = "缩放 放大镜 倍率 步进" },
+            new SearchEntry { Label = "跟随滚动", Page = "常规", Keywords = "滚动 跟随 滚轮 穿透" },
+            new SearchEntry { Label = "开机启动 / 托盘图标", Page = "常规", Keywords = "开机 启动 托盘 最小化" },
+            new SearchEntry { Label = "版本与关于", Page = "关于", Keywords = "版本 关于 1.2.0" },
+        };
+
+        void RefreshSearchResults()
+        {
+            if (_searchBox == null || _searchResults == null) return;
+            string q = (_searchBox.Text ?? "").Trim().ToLowerInvariant();
+            _searchResults.Items.Clear();
+            if (q.Length == 0)
+            {
+                _searchResults.Visible = false;
+                return;
+            }
+            foreach (SearchEntry entry in SearchCatalog)
+            {
+                if (entry.Label.ToLowerInvariant().Contains(q) ||
+                    entry.Keywords.Contains(q) || entry.Page.Contains(q))
+                    _searchResults.Items.Add(entry);
+            }
+            _searchResults.Visible = _searchResults.Items.Count > 0;
+            if (_searchResults.Visible)
+            {
+                _searchResults.BringToFront();
+                _searchResults.SelectedIndex = 0;
+            }
+        }
+
+        void SearchBoxKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                ActivateSearchResult();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            else if (e.KeyCode == Keys.Down && _searchResults.Visible)
+            {
+                _searchResults.Focus();
+                e.Handled = true;
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                _searchBox.Text = "";
+                e.Handled = true;
+            }
+        }
+
+        void ActivateSearchResult()
+        {
+            SearchEntry entry = _searchResults.SelectedItem as SearchEntry;
+            if (entry == null) return;
+            ShowPage(entry.Page);
+            _searchBox.Text = "";
+            _searchResults.Visible = false;
+        }
+
+        /// <summary>
+        /// Uniform control styling pass. Doing it in one recursive walk -
+        /// instead of at 80 creation sites - is what keeps a newly added
+        /// control from quietly shipping with system colours.
+        /// </summary>
+        void StyleControlsRecursive(Control root)
+        {
+            foreach (Control c in root.Controls)
+            {
+                CheckBox chk = c as CheckBox;
+                if (chk != null)
+                {
+                    chk.FlatStyle = FlatStyle.Flat;
+                    chk.FlatAppearance.BorderColor = Border;
+                    chk.FlatAppearance.CheckedBackColor = Accent;
+                    chk.FlatAppearance.MouseOverBackColor = Theme.CardHover;
+                    chk.Cursor = Cursors.Hand;
+                    if (chk.Font == null || chk.Font.Name != Theme.UiFontName)
+                        chk.Font = Theme.Ui(9.5f);
+                }
+                NumericUpDown num = c as NumericUpDown;
+                if (num != null)
+                {
+                    num.BackColor = Theme.InputBg;
+                    num.ForeColor = TextMain;
+                    num.BorderStyle = BorderStyle.FixedSingle;
+                    num.Font = Theme.Ui(9.5f);
+                }
+                TextBox txt = c as TextBox;
+                if (txt != null && !(txt is HotkeyBox) && txt != _searchBox)
+                {
+                    txt.BackColor = Theme.InputBg;
+                    txt.ForeColor = TextMain;
+                    txt.BorderStyle = BorderStyle.FixedSingle;
+                }
+                TrackBar track = c as TrackBar;
+                if (track != null)
+                {
+                    track.BackColor = Card;
+                    track.Cursor = Cursors.Hand;
+                }
+                StyleControlsRecursive(c);
+            }
+            // Pages other than the visible one are detached from the form, so
+            // the walk above misses them; style each page explicitly.
+            if (root == this)
+            {
+                foreach (Panel page in _pages.Values)
+                    StyleControlsRecursive(page);
+            }
+        }
+
+        void AttachDirtyTracking()
+        {
+            AttachDirtyRecursive(this);
+            foreach (Panel page in _pages.Values)
+                AttachDirtyRecursive(page);
+        }
+
+        void AttachDirtyRecursive(Control root)
+        {
+            foreach (Control c in root.Controls)
+            {
+                CheckBox chk = c as CheckBox;
+                if (chk != null) chk.CheckedChanged += (s, e) => MarkDirty();
+                NumericUpDown num = c as NumericUpDown;
+                if (num != null) num.ValueChanged += (s, e) => MarkDirty();
+                ComboBox cmb = c as ComboBox;
+                if (cmb != null) cmb.SelectedIndexChanged += (s, e) => MarkDirty();
+                TrackBar track = c as TrackBar;
+                if (track != null) track.ValueChanged += (s, e) => MarkDirty();
+                TextBox txt = c as TextBox;
+                if (txt != null && txt != _searchBox)
+                    txt.TextChanged += (s, e) => MarkDirty();
+                ColorSwatchButton swatch = c as ColorSwatchButton;
+                if (swatch != null) swatch.TextChanged += (s, e) => MarkDirty();
+                AttachDirtyRecursive(c);
+            }
+        }
+
+        void MarkDirty()
+        {
+            if (_loading) return;
+            if (!_dirty)
+            {
+                _dirty = true;
+                RefreshStatusLine();
+            }
+            RefreshEnabledStates();
+        }
+
+        /// <summary>
+        /// Greys out the settings that only apply while a parent switch is
+        /// on. Previously every control stayed editable, so users changed
+        /// beautify padding with beautify off and concluded it was broken.
+        /// </summary>
+        void RefreshEnabledStates()
+        {
+            if (_chkBeautify != null)
+            {
+                bool on = _chkBeautify.Checked;
+                SetEnabled(on, _numBeautifyPad, _numBeautifyRadius,
+                           _chkBeautifyShadow, _btnBeautifyColor1,
+                           _btnBeautifyColor2, _btnBeautifySwap);
+            }
+            if (_chkSideButtons != null && _chkSideSwapped != null)
+                _chkSideSwapped.Enabled = _chkSideButtons.Checked;
+            if (_chkSpot != null)
+            {
+                bool on = _chkSpot.Checked;
+                SetEnabled(on, _spotRadiusTrack, _numSpotRadius, _numSpotRing,
+                           _numSpotSmooth, _btnSpotFill, _numSpotFillAlpha,
+                           _btnSpotRing, _numSpotRingAlpha);
+            }
+            if (_chkRipple != null)
+            {
+                bool on = _chkRipple.Checked;
+                SetEnabled(on, _numRippleSize, _btnRippleLeft,
+                           _btnRippleRight, _btnRippleMiddle);
+            }
+            if (_chkScrollFollow != null)
+            {
+                bool on = _chkScrollFollow.Checked;
+                SetEnabled(on, _chkWheelScroll, _chkClickThrough);
+            }
+            if (_chkAutoSave != null)
+            {
+                SetEnabled(_chkAutoSave.Checked, _txtFolder, _btnBrowse);
+            }
+        }
+
+        static void SetEnabled(bool on, params Control[] controls)
+        {
+            foreach (Control c in controls)
+                if (c != null) c.Enabled = on;
+        }
+
+        void CancelWithConfirm()
+        {
+            if (_dirty && PromptOverride == null)
+            {
+                DialogResult r = MessageBox.Show(this,
+                    "有未保存的修改，确定要放弃吗？", "ScreenPen 设置",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (r != DialogResult.Yes) return;
+            }
+            DialogResult = DialogResult.Cancel;
+            Close();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            // Ctrl+S saves from anywhere in the dialog; Ctrl+1..7 jumps pages.
+            // HotkeyBox recording is unaffected: it captures plain key presses
+            // in OnKeyDown, and Ctrl+S as a recorded binding would be a
+            // conflict the readout already flags.
+            if (keyData == (Keys.Control | Keys.S))
+            {
+                OnSave();
+                return true;
+            }
+            if ((keyData & Keys.Modifiers) == Keys.Control)
+            {
+                int n = (int)(keyData & Keys.KeyCode) - (int)Keys.D1;
+                if (n >= 0 && n < _navButtons.Count)
+                {
+                    ShowPage((string)_navButtons[n].Tag);
+                    return true;
+                }
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
         void RefreshStatusLine()
         {
             if (_status == null) return;
+            if (_dirty)
+            {
+                SetStatus("● 有未保存的修改（Ctrl+S 保存，Esc 取消）", false);
+                return;
+            }
+            if (_currentPage != "快捷键")
+            {
+                SetStatus("设置保存在 EXE 同目录的 settings.json，保存后立即生效。", true);
+                return;
+            }
             int clashes = 0, blanks = 0;
             foreach (KeyBinding b in _bindings)
             {
@@ -1563,7 +2078,7 @@ namespace ScreenPen
 
         void BuildBrushPage()
         {
-            NewPage("画笔");
+            NewPage("画笔", "笔宽、调色板与各标注工具的尺寸和样式。");
 
             Panel size = Card2("笔宽与工具尺寸", "滚轮也可在绘制时实时调整笔宽（Ctrl+滚轮）。", 190);
 
@@ -1763,7 +2278,7 @@ namespace ScreenPen
             y += 40;
 
             t.Controls.Add(RowLabel("箭头样式", 16, y + 4));
-            _cmbArrowStyle = new ComboBox
+            _cmbArrowStyle = new DarkComboBox
             {
                 Bounds = new Rectangle(220, y, 160, 28),
                 DropDownStyle = ComboBoxStyle.DropDownList,
@@ -1818,7 +2333,7 @@ namespace ScreenPen
 
         void BuildZoomPage()
         {
-            NewPage("缩放");
+            NewPage("缩放", "实时放大镜的步进与倍率范围。");
 
             Panel z = Card2("实时缩放",
                 "在实时缩放模式下移动鼠标到屏幕边缘即可平移画面；滚轮调整倍率。", 240);
@@ -1878,7 +2393,7 @@ namespace ScreenPen
 
         void BuildShotPage()
         {
-            NewPage("截图");
+            NewPage("截图", "区域截图的保存方式，以及美化、取色、OCR 与 GIF。");
 
             Panel s = Card2("截图方式",
                 "上方热键（默认 Ctrl+Alt+S）会先让你在屏幕上框选区域，再保存。\n" +
@@ -1934,6 +2449,7 @@ namespace ScreenPen
             save.Controls.Add(_txtFolder);
 
             Button browse = MakeButton("浏览…", false);
+            _btnBrowse = browse;
             browse.Bounds = new Rectangle(626, y - 1, 90, 30);
             FitButton(browse, 90);
             browse.Top = y - 1;
@@ -1951,7 +2467,7 @@ namespace ScreenPen
             y += 42;
 
             save.Controls.Add(RowLabel("格式", 16, y + 4));
-            _cmbFormat = new ComboBox
+            _cmbFormat = new DarkComboBox
             {
                 Bounds = new Rectangle(90, y, 130, 28),
                 DropDownStyle = ComboBoxStyle.DropDownList,
@@ -2043,17 +2559,18 @@ namespace ScreenPen
             y += 38;
 
             b.Controls.Add(RowLabel("背景渐变", 16, y + 4));
-            _btnBeautifyColor1 = MakeButton("#6D5BFF", false);
+            _btnBeautifyColor1 = new ColorSwatchButton { Text = "#6D5BFF" };
             _btnBeautifyColor1.Bounds = new Rectangle(120, y - 1, 130, 30);
             _btnBeautifyColor1.Click += (s, e) => PickColorFor(_btnBeautifyColor1);
             b.Controls.Add(_btnBeautifyColor1);
 
-            _btnBeautifyColor2 = MakeButton("#22B8CF", false);
+            _btnBeautifyColor2 = new ColorSwatchButton { Text = "#22B8CF" };
             _btnBeautifyColor2.Bounds = new Rectangle(260, y - 1, 130, 30);
             _btnBeautifyColor2.Click += (s, e) => PickColorFor(_btnBeautifyColor2);
             b.Controls.Add(_btnBeautifyColor2);
 
             Button swap = MakeButton("对调", false);
+            _btnBeautifySwap = swap;
             swap.Click += (s, e) =>
             {
                 string tmp = _btnBeautifyColor1.Text;
@@ -2153,7 +2670,7 @@ namespace ScreenPen
             y += 40;
 
             p.Controls.Add(RowLabel("识别语言", 16, y + 4));
-            _cmbOcrLang = new ComboBox
+            _cmbOcrLang = new DarkComboBox
             {
                 Bounds = new Rectangle(220, y, 260, 28),
                 DropDownStyle = ComboBoxStyle.DropDownList,
@@ -2307,6 +2824,118 @@ namespace ScreenPen
         // =====================================================================
 
         /// <summary>
+        /// Mouse side buttons remapped to copy/paste. The test pad works
+        /// because the hook deliberately passes side buttons through while
+        /// ScreenPen itself is in the foreground, so this window still sees
+        /// the raw XButton1/XButton2 presses even after the feature is on.
+        /// </summary>
+        void BuildSideButtonsCard()
+        {
+            Panel card = Card2("鼠标侧键复制 / 粘贴",
+                "把鼠标的两个侧键（通常是拇指处的前进/后退键）改成复制和粘贴，" +
+                "在任何程序里都能用，原来的浏览器前进/后退会被抑制。默认关闭，保存后生效。", 300);
+
+            int y = _cardContentTop;
+
+            _chkSideButtons = new CheckBox
+            {
+                Text = "开启侧键复制 / 粘贴",
+                ForeColor = TextMain,
+                AutoSize = true,
+                Location = new Point(16, y),
+                BackColor = Color.Transparent,
+                FlatStyle = FlatStyle.Flat
+            };
+            card.Controls.Add(_chkSideButtons);
+            y += 34;
+
+            _chkSideSwapped = new CheckBox
+            {
+                Text = "交换两个侧键（前侧键复制、后侧键粘贴）",
+                ForeColor = TextMain,
+                AutoSize = true,
+                Location = new Point(16, y),
+                BackColor = Color.Transparent,
+                FlatStyle = FlatStyle.Flat
+            };
+            _chkSideSwapped.CheckedChanged += (s, e) => UpdateSideMappingLabel();
+            card.Controls.Add(_chkSideSwapped);
+            y += 36;
+
+            _lblSideMapping = new Label
+            {
+                ForeColor = Accent,
+                Font = Theme.Ui(9.5f, FontStyle.Bold),
+                AutoSize = true,
+                Location = new Point(16, y),
+                BackColor = Color.Transparent
+            };
+            card.Controls.Add(_lblSideMapping);
+            y += 32;
+
+            _sideTestPad = new Panel
+            {
+                Bounds = new Rectangle(16, y, CardWidth - 48, 64),
+                BackColor = Theme.InputBg,
+                BorderStyle = BorderStyle.FixedSingle,
+                Cursor = Cursors.Hand
+            };
+            _sideTestLabel = new Label
+            {
+                Text = "测试区：把鼠标移到这里，按一下侧键试试（这里只检测，不会真的复制/粘贴）",
+                ForeColor = TextSub,
+                Font = Theme.Ui(9.5f),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent
+            };
+            _sideTestPad.Controls.Add(_sideTestLabel);
+            _sideTestPad.MouseDown += SideTestPadMouseDown;
+            _sideTestLabel.MouseDown += SideTestPadMouseDown;
+            card.Controls.Add(_sideTestPad);
+            y += 76;
+
+            _cardContentTop = AddHint(card,
+                "说明：按住 Alt 或 Win 键时侧键保持原样；在本程序自己的窗口和画笔模式下侧键不拦截。" +
+                "如果某个程序以管理员身份运行而 ScreenPen 没有，粘贴可能被系统拦截（UIPI），" +
+                "此时以管理员身份运行 ScreenPen 即可。鼠标驱动若已在驱动层改过侧键，Windows 收不到侧键信号，本功能也无从拦截。",
+                16, y, CardWidth - 48);
+
+            UpdateSideMappingLabel();
+        }
+
+        void UpdateSideMappingLabel()
+        {
+            if (_lblSideMapping == null) return;
+            bool swapped = _chkSideSwapped != null && _chkSideSwapped.Checked;
+            _lblSideMapping.Text = swapped
+                ? "当前对应：前侧键 = 复制（Ctrl+C） · 后侧键 = 粘贴（Ctrl+V）"
+                : "当前对应：后侧键 = 复制（Ctrl+C） · 前侧键 = 粘贴（Ctrl+V）";
+        }
+
+        void SideTestPadMouseDown(object sender, MouseEventArgs e)
+        {
+            bool swapped = _chkSideSwapped != null && _chkSideSwapped.Checked;
+            string msg;
+            if (e.Button == MouseButtons.XButton1)
+                msg = "检测到后侧键（XButton1）→ 保存后将执行：" +
+                      (swapped ? "粘贴 Ctrl+V" : "复制 Ctrl+C");
+            else if (e.Button == MouseButtons.XButton2)
+                msg = "检测到前侧键（XButton2）→ 保存后将执行：" +
+                      (swapped ? "复制 Ctrl+C" : "粘贴 Ctrl+V");
+            else
+                msg = "这是" + (e.Button == MouseButtons.Left ? "左键" :
+                       e.Button == MouseButtons.Right ? "右键" : "中键") +
+                      "，不是侧键。侧键通常在鼠标左侧拇指处。";
+            if (_sideTestLabel != null)
+            {
+                _sideTestLabel.Text = msg;
+                _sideTestLabel.ForeColor = Accent;
+            }
+        }
+
+        /// <summary>
         /// The cursor spot ("浮标"): a semi-transparent circle pinned to the
         /// pointer anywhere on the desktop, plus optional click ripples.
         ///
@@ -2316,9 +2945,11 @@ namespace ScreenPen
         /// values only take effect on 保存, and the feature is normally still
         /// switched off while it is being set up.
         /// </summary>
-        void BuildSpotPage()
+        void BuildMousePage()
         {
-            NewPage("浮标");
+            NewPage("鼠标", "侧键复制/粘贴、指针浮标与点击涟漪。");
+
+            BuildSideButtonsCard();
 
             Panel spot = Card2("鼠标浮标",
                 "在指针周围画一个半透明圆圈。录屏、演示或给别人讲操作时，观众能立刻" +
@@ -2379,7 +3010,7 @@ namespace ScreenPen
             y += 40;
 
             spot.Controls.Add(RowLabel("填充颜色", 16, y + 4));
-            _btnSpotFill = MakeButton("#FFCC00", false);
+            _btnSpotFill = new ColorSwatchButton { Text = "#FFCC00" };
             _btnSpotFill.Bounds = new Rectangle(120, y - 1, 130, 30);
             _btnSpotFill.Click += (s, e) => { PickColorFor(_btnSpotFill); PushSpotPreview(); };
             spot.Controls.Add(_btnSpotFill);
@@ -2395,7 +3026,7 @@ namespace ScreenPen
             y += 40;
 
             spot.Controls.Add(RowLabel("描边颜色", 16, y + 4));
-            _btnSpotRing = MakeButton("#FFFFFF", false);
+            _btnSpotRing = new ColorSwatchButton { Text = "#FFFFFF" };
             _btnSpotRing.Bounds = new Rectangle(120, y - 1, 130, 30);
             _btnSpotRing.Click += (s, e) => { PickColorFor(_btnSpotRing); PushSpotPreview(); };
             spot.Controls.Add(_btnSpotRing);
@@ -2448,19 +3079,19 @@ namespace ScreenPen
             y += 40;
 
             ripple.Controls.Add(RowLabel("左键", 16, y + 4));
-            _btnRippleLeft = MakeButton("#1E90FF", false);
+            _btnRippleLeft = new ColorSwatchButton { Text = "#1E90FF" };
             _btnRippleLeft.Bounds = new Rectangle(80, y - 1, 120, 30);
             _btnRippleLeft.Click += (s, e) => { PickColorFor(_btnRippleLeft); PushSpotPreview(); };
             ripple.Controls.Add(_btnRippleLeft);
 
             ripple.Controls.Add(RowLabel("右键", 220, y + 4));
-            _btnRippleRight = MakeButton("#FF4500", false);
+            _btnRippleRight = new ColorSwatchButton { Text = "#FF4500" };
             _btnRippleRight.Bounds = new Rectangle(284, y - 1, 120, 30);
             _btnRippleRight.Click += (s, e) => { PickColorFor(_btnRippleRight); PushSpotPreview(); };
             ripple.Controls.Add(_btnRippleRight);
 
             ripple.Controls.Add(RowLabel("中键", 424, y + 4));
-            _btnRippleMiddle = MakeButton("#22C55E", false);
+            _btnRippleMiddle = new ColorSwatchButton { Text = "#22C55E" };
             _btnRippleMiddle.Bounds = new Rectangle(488, y - 1, 120, 30);
             _btnRippleMiddle.Click += (s, e) => { PickColorFor(_btnRippleMiddle); PushSpotPreview(); };
             ripple.Controls.Add(_btnRippleMiddle);
@@ -2546,7 +3177,7 @@ namespace ScreenPen
 
         void BuildGeneralPage()
         {
-            NewPage("常规");
+            NewPage("常规", "启动方式、托盘与跟随滚动。");
 
             Panel g = Card2("启动与后台", "", 120);
 
@@ -2667,11 +3298,11 @@ namespace ScreenPen
 
         void BuildAboutPage()
         {
-            NewPage("关于");
+            NewPage("关于", "版本、功能概览与当前快捷键。");
             Panel a = Card2("ScreenPen 屏幕画笔", "", 420);
 
             int y = _cardContentTop;
-            y = AddHint(a, "版本 1.1.0", 16, y, CardWidth - 48);
+            y = AddHint(a, "版本 1.2.0", 16, y, CardWidth - 48);
             y = AddHint(a,
                 "一款轻量的屏幕标注、实时缩放与区域截图工具，交互思路参照 Sysinternals ZoomIt。",
                 16, y, CardWidth - 48);
@@ -2934,6 +3565,10 @@ namespace ScreenPen
             _chkTray.Checked = _draft.ShowTrayIcon;
             _chkMinimized.Checked = _draft.StartMinimized;
 
+            _chkSideButtons.Checked = _draft.MouseSideButtonsEnabled;
+            _chkSideSwapped.Checked = _draft.MouseSideButtonsSwapped;
+            UpdateSideMappingLabel();
+
             _chkScrollFollow.Checked = _draft.ScrollFollowEnabled;
             _chkWheelScroll.Checked = _draft.WheelScrollsDocument;
             _chkClickThrough.Checked = _draft.ScrollFollowClickThrough;
@@ -2966,6 +3601,7 @@ namespace ScreenPen
 
         void ResetDefaults()
         {
+            _dirty = true;
             if (Prompt("确定要把所有设置恢复为默认值吗？", "恢复默认",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             _draft = new Settings();
@@ -3197,6 +3833,9 @@ namespace ScreenPen
 
             CollectSpotDraft();
 
+            _draft.MouseSideButtonsEnabled = _chkSideButtons.Checked;
+            _draft.MouseSideButtonsSwapped = _chkSideSwapped.Checked;
+
             _draft.RegionDimOutside = _chkRegionDim.Checked;
             _draft.RegionShowSize = _chkRegionSize.Checked;
 
@@ -3238,11 +3877,12 @@ namespace ScreenPen
             }
 
             Result = _draft;
+            _dirty = false;
             DialogResult = DialogResult.OK;
             Close();
         }
 
-        void Info(string m) { _status.Text = m; _status.ForeColor = Color.FromArgb(255, 120, 200, 140); }
+        void Info(string m) { _status.Text = m; _status.ForeColor = Theme.Success; }
         void Warn(string m)
         {
             Prompt(m, "ScreenPen", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -3251,7 +3891,7 @@ namespace ScreenPen
         public void SetStatus(string m, bool good)
         {
             _status.Text = m;
-            _status.ForeColor = good ? Color.FromArgb(255, 120, 200, 140) : Color.FromArgb(255, 240, 140, 90);
+            _status.ForeColor = good ? Theme.Success : Theme.Warning;
         }
 
         protected override void OnShown(EventArgs e)

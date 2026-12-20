@@ -347,6 +347,22 @@ namespace ScreenPen
         public int CursorRippleSize = 150;
         public string CursorRippleLeftColor = "#1E90FF";
         public string CursorRippleMiddleColor = "#22C55E";
+
+        // ---- 鼠标侧键复制 / 粘贴 --------------------------------------------
+        //
+        // Off by default on purpose: remapping a mouse button system-wide is
+        // a habit-changing feature, so it must only ever appear because the
+        // user switched it on. When on, a WH_MOUSE_LL hook swallows the two
+        // side buttons (so the browser no longer goes back/forward) and
+        // synthesises Ctrl+C / Ctrl+V instead. See MouseSideButtonHook.cs.
+        /// <summary>Map the mouse side buttons to copy / paste.</summary>
+        public bool MouseSideButtonsEnabled = false;
+        /// <summary>
+        /// Swap which side button copies. False (default): the back button
+        /// (XButton1, usually the rear thumb button) copies and the forward
+        /// button (XButton2) pastes. True exchanges them.
+        /// </summary>
+        public bool MouseSideButtonsSwapped = false;
         public string CursorRippleRightColor = "#FF4500";
 
         // ---- colour helpers -------------------------------------------------

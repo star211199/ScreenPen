@@ -138,6 +138,9 @@ namespace ScreenPen
                 s.CursorRippleSize = Json.Int(m, "CursorRippleSize", s.CursorRippleSize);
                 s.CursorRippleLeftColor = Json.Str(m, "CursorRippleLeftColor", s.CursorRippleLeftColor);
                 s.CursorRippleMiddleColor = Json.Str(m, "CursorRippleMiddleColor", s.CursorRippleMiddleColor);
+
+                s.MouseSideButtonsEnabled = Json.Bool(m, "MouseSideButtonsEnabled", s.MouseSideButtonsEnabled);
+                s.MouseSideButtonsSwapped = Json.Bool(m, "MouseSideButtonsSwapped", s.MouseSideButtonsSwapped);
                 s.CursorRippleRightColor = Json.Str(m, "CursorRippleRightColor", s.CursorRippleRightColor);
             }
             catch
@@ -275,6 +278,8 @@ namespace ScreenPen
                 I("CursorRippleSize", s.CursorRippleSize);
                 S("CursorRippleLeftColor", s.CursorRippleLeftColor);
                 S("CursorRippleMiddleColor", s.CursorRippleMiddleColor);
+                B("MouseSideButtonsEnabled", s.MouseSideButtonsEnabled);
+                B("MouseSideButtonsSwapped", s.MouseSideButtonsSwapped);
                 S("CursorRippleRightColor", s.CursorRippleRightColor);
 
                 sb.AppendLine(string.Join("," + Environment.NewLine, lines.ToArray()));

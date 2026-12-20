@@ -159,7 +159,7 @@ def click(hwnd, x, y):
     time.sleep(0.5)
 
 
-NAV_LABELS = ["快捷键", "画笔", "缩放", "截图", "浮标", "常规", "关于"]
+NAV_LABELS = ["快捷键", "画笔", "截图", "鼠标", "缩放", "常规", "关于"]
 SHOT_NAMES = ["hotkeys", "brush", "zoom", "screenshot", "spot", "general", "about"]
 
 

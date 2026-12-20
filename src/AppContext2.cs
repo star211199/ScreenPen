@@ -55,6 +55,9 @@ namespace ScreenPen
         /// </summary>
         bool _quitting;
 
+        /// <summary>Side-button remap was requested but the hook would not install.</summary>
+        bool _sideButtonHookFailed;
+
         /// <summary>
         /// Watches for Esc while a recording is running.
         ///
@@ -65,6 +68,16 @@ namespace ScreenPen
         /// recording only.
         /// </summary>
         KeyboardHook _recordingKeys;
+
+        /// <summary>
+        /// Mouse side buttons remapped to copy/paste. The hook object lives
+        /// for the whole process but only installs its WH_MOUSE_LL hook while
+        /// the setting is on, so the default configuration observes nothing.
+        /// </summary>
+        MouseSideButtonHook _sideButtons;
+
+        /// <summary>Tray tick mirroring <c>MouseSideButtonsEnabled</c>.</summary>
+        ToolStripMenuItem _sideButtonsItem;
 
         /// <summary>Tray item that ends a recording early; enabled only while one runs.</summary>
         ToolStripMenuItem _stopGifItem;
@@ -110,8 +123,23 @@ namespace ScreenPen
             _spot = new CursorSpotOverlay();
             _spot.ApplySettings(_cfg);
 
+            _sideButtons = new MouseSideButtonHook();
+            if (!_sideButtons.ApplySettings(_cfg))
+            {
+                // Deferred: the tray does not exist yet, so report after
+                // BuildTray below via the same flag the settings path uses.
+                _sideButtonHookFailed = true;
+            }
+
             BuildTray();
             RegisterAllHotkeys();
+            if (_sideButtonHookFailed)
+            {
+                _sideButtonHookFailed = false;
+                Balloon("鼠标侧键未能启用",
+                        "系统拒绝了鼠标钩子，侧键复制/粘贴本次运行不会生效。可在「设置 → 鼠标」里重新开关一次。",
+                        ToolTipIcon.Warning);
+            }
 
             if (!startMinimized)
                 BeginInvokeSettings();
@@ -156,15 +184,30 @@ namespace ScreenPen
                 Visible = _cfg.ShowTrayIcon
             };
 
+            // Dark menu matching the settings window, with the current
+            // hotkey shown beside each action: the tray is where users go
+            // when they have forgotten the key, so the menu should teach it.
             ContextMenuStrip menu = new ContextMenuStrip();
-            menu.Items.Add(MenuItem("开始标注 / 画笔模式", (s, e) => ToggleOverlay(false)));
-            menu.Items.Add(MenuItem("实时缩放", (s, e) => ToggleOverlay(true)));
+            menu.Renderer = new TrayMenuRenderer();
+            menu.Font = Theme.Ui(9.5f);
+            menu.BackColor = Theme.Card;
+            menu.ForeColor = Theme.TextMain;
+            menu.ShowImageMargin = true;
+
+            ToolStripMenuItem header = new ToolStripMenuItem("ScreenPen v1.2.0");
+            header.Enabled = false;
+            header.Font = Theme.Ui(9.5f, System.Drawing.FontStyle.Bold);
+            menu.Items.Add(header);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(MenuItem("区域截图并保存…", (s, e) => RegionScreenshot(RegionAction.SaveToFile)));
-            menu.Items.Add(MenuItem("区域截图并复制到剪贴板", (s, e) => RegionScreenshot(RegionAction.CopyToClipboard)));
-            menu.Items.Add(MenuItem("区域截图并钉在桌面", (s, e) => RegionScreenshot(RegionAction.PinToDesktop)));
-            menu.Items.Add(MenuItem("识别选区文字…", (s, e) => RegionScreenshot(RegionAction.Ocr)));
-            menu.Items.Add(MenuItem("录制选区为 GIF…", (s, e) => RegionScreenshot(RegionAction.RecordGif)));
+
+            menu.Items.Add(MenuItem("开始标注 / 画笔模式", _cfg.ToggleKey, (s, e) => ToggleOverlay(false)));
+            menu.Items.Add(MenuItem("实时缩放", _cfg.LiveZoomKey, (s, e) => ToggleOverlay(true)));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(MenuItem("区域截图并保存…", _cfg.ScreenshotKey, (s, e) => RegionScreenshot(RegionAction.SaveToFile)));
+            menu.Items.Add(MenuItem("区域截图并复制到剪贴板", null, (s, e) => RegionScreenshot(RegionAction.CopyToClipboard)));
+            menu.Items.Add(MenuItem("区域截图并钉在桌面", null, (s, e) => RegionScreenshot(RegionAction.PinToDesktop)));
+            menu.Items.Add(MenuItem("识别选区文字…", _cfg.OcrKey, (s, e) => RegionScreenshot(RegionAction.Ocr)));
+            menu.Items.Add(MenuItem("录制选区为 GIF…", _cfg.GifKey, (s, e) => RegionScreenshot(RegionAction.RecordGif)));
             // Enabled only while a recording is actually running, so the tray
             // itself tells the user a recording is in progress and gives them a
             // way out that does not depend on remembering a key.
@@ -178,9 +221,21 @@ namespace ScreenPen
             _spotItem.CheckOnClick = false;
             _spotItem.Click += (s, e) => ToggleCursorSpot(true);
             _spotItem.Checked = _cfg.CursorSpotEnabled;
+            if (!string.IsNullOrEmpty(_cfg.CursorSpotKey))
+                _spotItem.ShortcutKeyDisplayString = _cfg.CursorSpotKey;
             menu.Items.Add(_spotItem);
-            menu.Items.Add(MenuItem("整屏截图并保存…", (s, e) => ScreenshotToFile()));
-            menu.Items.Add(MenuItem("复制整屏到剪贴板", (s, e) => CopyToClipboard()));
+            // Same checkable pattern as the 浮标: the tick is the visible
+            // state, and toggling here is the fastest way out if a side
+            // button suddenly copies instead of navigating and the user
+            // wants their browser buttons back *now*.
+            _sideButtonsItem = new ToolStripMenuItem("鼠标侧键复制 / 粘贴");
+            _sideButtonsItem.CheckOnClick = false;
+            _sideButtonsItem.Click += (s, e) => ToggleSideButtons(true);
+            _sideButtonsItem.Checked = _cfg.MouseSideButtonsEnabled;
+            menu.Items.Add(_sideButtonsItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(MenuItem("整屏截图并保存…", null, (s, e) => ScreenshotToFile()));
+            menu.Items.Add(MenuItem("复制整屏到剪贴板", _cfg.CopyShotKey, (s, e) => CopyToClipboard()));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(MenuItem("设置…", (s, e) => OpenSettings()));
             menu.Items.Add(new ToolStripSeparator());
@@ -192,7 +247,14 @@ namespace ScreenPen
 
         static ToolStripMenuItem MenuItem(string text, EventHandler handler)
         {
+            return MenuItem(text, null, handler);
+        }
+
+        static ToolStripMenuItem MenuItem(string text, string shortcut, EventHandler handler)
+        {
             ToolStripMenuItem it = new ToolStripMenuItem(text);
+            if (!string.IsNullOrEmpty(shortcut))
+                it.ShortcutKeyDisplayString = shortcut;
             it.Click += handler;
             return it;
         }
@@ -1451,6 +1513,48 @@ namespace ScreenPen
         /// hotkey, so it has to keep three things in step: the settings object,
         /// the overlay itself, and the tray tick.
         /// </summary>
+        /// <summary>
+        /// Flips the side-button copy/paste remap from the tray, keeping the
+        /// setting, the hook and the tray tick in step. A hook that refuses
+        /// to install is reported and the setting is rolled back, so the
+        /// tick never claims a feature that is not actually live.
+        /// </summary>
+        void ToggleSideButtons(bool fromTray)
+        {
+            _cfg.MouseSideButtonsEnabled = !_cfg.MouseSideButtonsEnabled;
+            bool ok = _sideButtons == null || _sideButtons.ApplySettings(_cfg);
+            if (!ok)
+            {
+                _cfg.MouseSideButtonsEnabled = false;
+                if (_sideButtons != null) _sideButtons.ApplySettings(_cfg);
+                Balloon("鼠标侧键未能启用",
+                        "系统拒绝了鼠标钩子，侧键保持原来的前进/后退功能。",
+                        ToolTipIcon.Warning);
+            }
+            if (_sideButtonsItem != null)
+                _sideButtonsItem.Checked = _cfg.MouseSideButtonsEnabled;
+            try { SettingsStore.Save(_cfg); } catch { }
+            if (ok && !fromTray)
+            {
+                Balloon(_cfg.MouseSideButtonsEnabled ? "鼠标侧键已开启" : "鼠标侧键已关闭",
+                        _cfg.MouseSideButtonsEnabled
+                            ? (_cfg.MouseSideButtonsSwapped
+                                ? "前侧键复制、后侧键粘贴（可在「设置 → 鼠标」交换）。"
+                                : "后侧键复制、前侧键粘贴（可在「设置 → 鼠标」交换）。")
+                            : "侧键恢复前进/后退。",
+                        ToolTipIcon.Info);
+            }
+        }
+
+        /// <summary>Test seam: runs the same toggle the tray item uses.</summary>
+        internal void ToggleSideButtonsForTest() { ToggleSideButtons(true); }
+
+        /// <summary>Test seam: whether the side-button hook is installed.</summary>
+        internal bool SideButtonsInstalledForTest
+        {
+            get { return _sideButtons != null && _sideButtons.IsInstalled; }
+        }
+
         void ToggleCursorSpot(bool fromTray)
         {
             _cfg.CursorSpotEnabled = !_cfg.CursorSpotEnabled;
@@ -1469,7 +1573,7 @@ namespace ScreenPen
             {
                 Balloon(_cfg.CursorSpotEnabled ? "浮标已开启" : "浮标已关闭",
                         _cfg.CursorSpotEnabled
-                            ? "指针周围会显示半透明圆圈。大小、颜色和透明度可在「设置 → 浮标」里调整。"
+                            ? "指针周围会显示半透明圆圈。大小、颜色和透明度可在「设置 → 鼠标」里调整。"
                             : "按 " + _cfg.CursorSpotKey + " 可再次打开。",
                         ToolTipIcon.Info);
             }
@@ -1554,6 +1658,20 @@ namespace ScreenPen
                 _overlay.ApplySettings(_cfg);
                 if (_spot != null) _spot.ApplySettings(_cfg);
                 if (_spotItem != null) _spotItem.Checked = _cfg.CursorSpotEnabled;
+                bool sideOk = _sideButtons == null || _sideButtons.ApplySettings(_cfg);
+                if (!sideOk)
+                {
+                    // Same honesty rule as the tray toggle: never leave the
+                    // setting claiming a remap that is not live.
+                    _cfg.MouseSideButtonsEnabled = false;
+                    if (_sideButtons != null) _sideButtons.ApplySettings(_cfg);
+                    SettingsStore.Save(_cfg);
+                    Balloon("鼠标侧键未能启用",
+                            "系统拒绝了鼠标钩子，侧键保持原来的前进/后退功能，其余设置已保存。",
+                            ToolTipIcon.Warning);
+                }
+                if (_sideButtonsItem != null)
+                    _sideButtonsItem.Checked = _cfg.MouseSideButtonsEnabled;
 
                 if (_tray != null) _tray.Visible = _cfg.ShowTrayIcon;
                 RegisterAllHotkeys();
@@ -1595,6 +1713,7 @@ namespace ScreenPen
                 // Same for the two 浮标 windows, and disposing also unhooks the
                 // static capture guard so it cannot outlive the process's state.
                 if (_spot != null) { try { _spot.Dispose(); } catch { } _spot = null; }
+                if (_sideButtons != null) { try { _sideButtons.Dispose(); } catch { } _sideButtons = null; }
                 if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; }
                 if (_msgWindow != null) _msgWindow.DestroyHandle();
             }
@@ -1608,6 +1727,7 @@ namespace ScreenPen
             {
                 try { CloseAllPins(); } catch { }
                 try { if (_spot != null) { _spot.Dispose(); _spot = null; } } catch { }
+                try { if (_sideButtons != null) { _sideButtons.Dispose(); _sideButtons = null; } } catch { }
                 try { if (_tray != null) _tray.Dispose(); } catch { }
                 try { if (_msgWindow != null) _msgWindow.Dispose(); } catch { }
                 try { if (_overlay != null) _overlay.Dispose(); } catch { }

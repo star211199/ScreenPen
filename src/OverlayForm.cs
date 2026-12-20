@@ -1325,7 +1325,9 @@ namespace ScreenPen
             // rebuilds it. Keeping the previous frame beats freezing the app.
             try
             {
-                PaintCore(e.Graphics);
+                PaintCountForTest++;
+                LastClipForTest = e.ClipRectangle;
+                PaintCore(e.Graphics, e.ClipRectangle);
             }
             catch
             {
@@ -1340,8 +1342,25 @@ namespace ScreenPen
             }
         }
 
-        /// <summary>Real rendering. Called by <see cref="OnPaint"/>; see it for the exception policy.</summary>
-        void PaintCore(Graphics g)
+        /// <summary>Test seam: number of Paint passes (paint_probe).</summary>
+        internal int PaintCountForTest;
+
+        /// <summary>Test seam: clip rectangle of the last Paint pass.</summary>
+        internal Rectangle LastClipForTest;
+
+        /// <summary>
+        /// Real rendering. Called by <see cref="OnPaint"/>; see it for the
+        /// exception policy.
+        ///
+        /// v1.2.0: clip-aware. Dragging used to invalidate the whole
+        /// full-screen form on every mouse move and this method ignored
+        /// ClipRectangle entirely, so each frame refilled the screen,
+        /// redrew the backdrop bitmap and re-projected every stroke -
+        /// the "UI thread at 97%+ of one core" path. Callers now
+        /// invalidate only the dirty segment, and everything here is
+        /// culled against the clip before any expensive work happens.
+        /// </summary>
+        void PaintCore(Graphics g, Rectangle clipRect)
         {
             g.InterpolationMode = _zoom >= 1f
                 ? InterpolationMode.NearestNeighbor
@@ -1349,7 +1368,9 @@ namespace ScreenPen
             g.PixelOffsetMode = PixelOffsetMode.Half;
             g.SmoothingMode = _cfg.SmoothLines ? SmoothingMode.AntiAlias : SmoothingMode.None;
 
-            Rectangle clip = new Rectangle(0, 0, ClientSize.Width, ClientSize.Height);
+            Rectangle clip = Rectangle.Intersect(clipRect,
+                new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
+            if (clip.Width <= 0 || clip.Height <= 0) return;
             using (SolidBrush back = new SolidBrush(Color.FromArgb(255, 22, 24, 28)))
                 g.FillRectangle(back, clip);
 
@@ -1376,7 +1397,21 @@ namespace ScreenPen
                         (sx + _screenBounds.Left - _origin.X) * _zoom,
                         (sy + _screenBounds.Top - _origin.Y) * _zoom,
                         sw * _zoom, sh * _zoom);
-                    g.DrawImage(_backdrop, dstClipped, src, GraphicsUnit.Pixel);
+                    // Only the part of the backdrop inside the dirty clip:
+                    // a pen segment a few dozen pixels wide must not cost a
+                    // full-screen scaled DrawImage.
+                    RectangleF hit = RectangleF.Intersect(dstClipped, clip);
+                    if (hit.Width > 0 && hit.Height > 0 && dstClipped.Width > 0
+                        && dstClipped.Height > 0)
+                    {
+                        float kx = src.Width / dstClipped.Width;
+                        float ky = src.Height / dstClipped.Height;
+                        RectangleF srcHit = new RectangleF(
+                            src.X + (hit.X - dstClipped.X) * kx,
+                            src.Y + (hit.Y - dstClipped.Y) * ky,
+                            hit.Width * kx, hit.Height * ky);
+                        g.DrawImage(_backdrop, hit, srcHit, GraphicsUnit.Pixel);
+                    }
                 }
                 else
                 {
@@ -1384,7 +1419,7 @@ namespace ScreenPen
                 }
             }
 
-            // 2. pinned snapshots
+            // 2. pinned snapshots (culled against the clip)
             foreach (Pin pin in _pins)
             {
                 if (pin.Image == null) continue;
@@ -1393,17 +1428,103 @@ namespace ScreenPen
                     (pin.Origin.Y - _origin.Y) * _zoom,
                     pin.Image.Width * pin.Zoom * _zoom,
                     pin.Image.Height * pin.Zoom * _zoom);
-                g.DrawImage(pin.Image, d);
+                if (d.IntersectsWith(clip))
+                    g.DrawImage(pin.Image, d);
             }
 
-            // 3. strokes
-            foreach (Stroke s in _strokes) DrawStroke(g, s);
-            if (_current != null) DrawStroke(g, _current);
+            // 3. strokes (culled: a stroke outside the dirty region costs
+            // one bounds test instead of a full re-projection + redraw)
+            foreach (Stroke s in _strokes)
+            {
+                if (StrokeClientBounds(s).IntersectsWith(clip))
+                    DrawStroke(g, s);
+            }
+            if (_current != null &&
+                StrokeClientBounds(_current).IntersectsWith(clip))
+                DrawStroke(g, _current);
 
-            // 4. cursor ring / HUD
-            if (_liveMode) DrawZoomHud(g);
-            else DrawDrawHud(g);
-            DrawCursorRing(g);
+            // 4. cursor ring / HUD, only when the clip reaches them: the
+            // HUD does string building + MeasureString every frame, which
+            // is pure waste while the pen is moving mid-screen.
+            if (_liveMode)
+            {
+                if (clip.Top < 120) DrawZoomHud(g);
+                Point cp = PointToClient(Cursor.Position);
+                if (clip.IntersectsWith(new Rectangle(cp.X - 14, cp.Y - 14, 28, 28)))
+                    DrawCursorRing(g);
+            }
+            else if (clip.Bottom > ClientSize.Height - 100)
+            {
+                DrawDrawHud(g);
+            }
+        }
+
+        /// <summary>
+        /// Conservative client-space bounds of a stroke, for clip culling
+        /// and dirty-rectangle invalidation. Overestimating is safe (a
+        /// slightly larger repaint); underestimating would leave stale
+        /// pixels, so every tool gets a generous margin. Spotlight dims
+        /// everything outside its ellipse, so it is always full-screen.
+        /// </summary>
+        RectangleF StrokeClientBounds(Stroke s)
+        {
+            RectangleF full = new RectangleF(0, 0, ClientSize.Width, ClientSize.Height);
+            if (s == null || s.Points.Count == 0) return full;
+            if (s.Tool == Tool.Spotlight) return full;
+
+            float minX = float.MaxValue, minY = float.MaxValue;
+            float maxX = float.MinValue, maxY = float.MinValue;
+            foreach (PointF pt in s.Points)
+            {
+                if (pt.X < minX) minX = pt.X;
+                if (pt.Y < minY) minY = pt.Y;
+                if (pt.X > maxX) maxX = pt.X;
+                if (pt.Y > maxY) maxY = pt.Y;
+            }
+            float margin = Math.Max(10f, s.Width) ;
+            if (s.Tool == Tool.Text)
+            {
+                // Width unknown without measuring; approximate generously.
+                int len = s.Text == null ? 4 : Math.Max(4, s.Text.Length);
+                maxX = minX + len * s.FontSize;
+                maxY = minY + s.FontSize * 1.6f;
+                margin = 8f;
+            }
+            else if (s.Tool == Tool.StepNumber)
+            {
+                margin = Math.Max(margin, _cfg.StepBadgeSize);
+            }
+            else if (s.Tool == Tool.Arrow)
+            {
+                margin = Math.Max(margin, 28f);
+            }
+            else if (s.Tool == Tool.Highlighter)
+            {
+                margin = Math.Max(margin, s.Width * 2f);
+            }
+
+            PointF a = ScreenToClientF(new PointF(minX - margin, minY - margin));
+            PointF b = ScreenToClientF(new PointF(maxX + margin, maxY + margin));
+            return new RectangleF(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y),
+                                  Math.Abs(b.X - a.X), Math.Abs(b.Y - a.Y));
+        }
+
+        /// <summary>Invalidates only a stroke's bounds (plus 2px AA slack).</summary>
+        void InvalidateStroke(Stroke s)
+        {
+            RectangleF r = StrokeClientBounds(s);
+            r.Inflate(2f, 2f);
+            Invalidate(Rectangle.Ceiling(r));
+        }
+
+        /// <summary>Invalidates the HUD strip only (tool/colour/width changes).</summary>
+        void InvalidateHud()
+        {
+            if (_liveMode)
+                Invalidate(new Rectangle(0, 0, ClientSize.Width, 120));
+            else
+                Invalidate(new Rectangle(0, Math.Max(0, ClientSize.Height - 100),
+                                         ClientSize.Width, 100));
         }
 
         /// <summary>
@@ -1886,7 +2007,6 @@ namespace ScreenPen
             PointF p = ScreenToClientF(s.Points[0]);
             float size = Math.Max(6f, s.FontSize * _zoom);
             using (Font f = new Font("Microsoft YaHei UI", size, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Font ff = new Font("Microsoft YaHei UI", size, FontStyle.Bold, GraphicsUnit.Pixel))
             {
                 if (s.TextShadow)
                 {
@@ -1895,7 +2015,7 @@ namespace ScreenPen
                         for (int dx = -2; dx <= 2; dx += 2)
                             for (int dy = -2; dy <= 2; dy += 2)
                                 if (dx != 0 || dy != 0)
-                                    g.DrawString(s.Text, ff, sh, p.X + dx, p.Y + dy);
+                                    g.DrawString(s.Text, f, sh, p.X + dx, p.Y + dy);
                     }
                 }
                 using (SolidBrush b = new SolidBrush(s.Color))
@@ -2149,10 +2269,12 @@ namespace ScreenPen
             using (Font f = new Font("Microsoft YaHei UI", em, FontStyle.Bold, GraphicsUnit.Pixel))
             using (SolidBrush tb = new SolidBrush(Color.White))
             {
-                StringFormat sf = StringFormat.GenericTypographic;
-                sf.Alignment = StringAlignment.Center;
-                sf.LineAlignment = StringAlignment.Center;
-                g.DrawString(num, f, tb, new RectangleF(c.X - r, c.Y - r, r * 2, r * 2), sf);
+                using (StringFormat sf = StringFormat.GenericTypographic)
+                {
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Center;
+                    g.DrawString(num, f, tb, new RectangleF(c.X - r, c.Y - r, r * 2, r * 2), sf);
+                }
             }
         }
 
@@ -2315,36 +2437,46 @@ namespace ScreenPen
                 int dy = e.Y - _mouseDownClient.Y;
                 if (Math.Abs(dx) > 0 || Math.Abs(dy) > 0)
                 {
+                    PointF before = _origin;
                     _origin = new PointF(_origin.X - dx / _zoom, _origin.Y - dy / _zoom);
                     _mouseDownClient = e.Location;
                     ClampOrigin();
-                    Invalidate();
+                    // Pushing against the clamped edge changes nothing;
+                    // repainting the full screen for it is pure waste.
+                    if (_origin != before) Invalidate();
                 }
                 return;
             }
 
             _cursorScreen = ClientToScreenF(new PointF(e.X, e.Y));
 
-            if (!_drawing || _current == null)
-            {
-                // Nothing changed while the pointer is merely moving. The brush
-                // cursor is owned by Windows, so repainting the frozen backdrop
-                // here only burns CPU and can make the first stroke stutter.
-                return;
-            }
-
             PointF sp = _cursorScreen;
 
-            if (_current == null && _drawing && _tool == Tool.Eraser)
+            // Eraser first: it has no _current stroke, so the generic
+            // "not drawing" guard below used to swallow every eraser drag
+            // (only the initial click erased). That was a real regression:
+            // dragging the eraser across strokes did nothing.
+            if (_drawing && _tool == Tool.Eraser && _current == null)
             {
                 PointF previous = _dragStart;
                 int steps = Math.Max(1, (int)Math.Ceiling(
                     (float)Math.Sqrt(DistanceSquared(previous, sp)) / 8f));
                 for (int i = 1; i <= steps; i++)
-                    EraseAt(new PointF(previous.X + (sp.X - previous.X) * i / steps,
-                                       previous.Y + (sp.Y - previous.Y) * i / steps));
+                {
+                    Stroke erased = EraseAt(new PointF(
+                        previous.X + (sp.X - previous.X) * i / steps,
+                        previous.Y + (sp.Y - previous.Y) * i / steps));
+                    if (erased != null) InvalidateStroke(erased);
+                }
                 _dragStart = sp;
-                Invalidate();
+                return;
+            }
+
+            if (!_drawing || _current == null)
+            {
+                // Nothing changed while the pointer is merely moving. The brush
+                // cursor is owned by Windows, so repainting the frozen backdrop
+                // here only burns CPU and can make the first stroke stutter.
                 return;
             }
 
@@ -2362,21 +2494,50 @@ namespace ScreenPen
                 // them); still hard-capped in case a platform emits genuinely
                 // long-distance moves without pause.
                 bool farEnough = true;
+                PointF lastPt = sp;
                 if (_current.Points.Count > 0)
                 {
-                    PointF last = _current.Points[_current.Points.Count - 1];
-                    float dx = sp.X - last.X, dy = sp.Y - last.Y;
+                    lastPt = _current.Points[_current.Points.Count - 1];
+                    float dx = sp.X - lastPt.X, dy = sp.Y - lastPt.Y;
                     farEnough = (dx * dx + dy * dy) >= MinSampleDist * MinSampleDist;
                 }
-                if (farEnough && _current.Points.Count < MaxStrokePoints) _current.Points.Add(sp);
+                // Sample dropped (or cap reached): the picture did not
+                // change, so do not invalidate anything. Slow, careful
+                // drawing generates many of these moves.
+                if (!farEnough || _current.Points.Count >= MaxStrokePoints) return;
+                _current.Points.Add(sp);
+                // Dirty region = just the new segment, inflated for pen
+                // width and spline overshoot. This is the change that
+                // takes a drag frame from full-screen to a few dozen
+                // pixels square (see PaintCore).
+                float segLen = (float)Math.Sqrt(DistanceSquared(lastPt, sp));
+                float pad = Math.Max(12f, _current.Width * 1.5f) + segLen * 0.3f;
+                PointF a = ScreenToClientF(new PointF(
+                    Math.Min(lastPt.X, sp.X) - pad, Math.Min(lastPt.Y, sp.Y) - pad));
+                PointF b = ScreenToClientF(new PointF(
+                    Math.Max(lastPt.X, sp.X) + pad, Math.Max(lastPt.Y, sp.Y) + pad));
+                Invalidate(Rectangle.Ceiling(new RectangleF(
+                    Math.Min(a.X, b.X), Math.Min(a.Y, b.Y),
+                    Math.Abs(b.X - a.X), Math.Abs(b.Y - a.Y))));
+                // The HUD stroke count does not change mid-stroke, but the
+                // segment may cross the HUD strip; PaintCore repaints the
+                // HUD whenever the clip reaches it, and the union clip
+                // from this segment covers that case.
+                return;
             }
             else
             {
+                // Shape preview: repaint where the shape was and where it
+                // is now, nothing else.
+                RectangleF oldBounds = StrokeClientBounds(_current);
                 _current.Points.Clear();
                 _current.Points.Add(_dragStart);
                 _current.Points.Add(sp);
+                RectangleF dirty = RectangleF.Union(oldBounds,
+                                                   StrokeClientBounds(_current));
+                dirty.Inflate(2f, 2f);
+                Invalidate(Rectangle.Ceiling(dirty));
             }
-            Invalidate();
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -2385,7 +2546,8 @@ namespace ScreenPen
 
             if (e.Button == MouseButtons.Right) { _rightDrag = false; return; }
             if (e.Button != MouseButtons.Left) return;
-            if (!_drawing || _current == null) { _drawing = false; return; }
+            if (!_drawing) { return; }
+            if (_current == null && _tool != Tool.Eraser) { _drawing = false; return; }
 
             _drawing = false;
             if (_tool == Tool.Eraser && _current == null)
@@ -2751,15 +2913,19 @@ namespace ScreenPen
 
         public void AdjustPenWidth(int direction)
         {
+            float before = _penWidth;
             _penWidth = Math.Max(_cfg.MinPenWidth,
                        Math.Min(_cfg.MaxPenWidth, _penWidth + direction));
-            Invalidate();
+            // At the limit the wheel used to repaint the full screen for
+            // no change; when it does change, only the HUD shows it.
+            if (_penWidth != before) InvalidateHud();
         }
 
         public void SetPenWidth(int w)
         {
+            float before = _penWidth;
             _penWidth = Math.Max(_cfg.MinPenWidth, Math.Min(_cfg.MaxPenWidth, w));
-            Invalidate();
+            if (_penWidth != before) InvalidateHud();
         }
 
         public int PenWidth { get { return (int)Math.Round(_penWidth); } }
@@ -2849,10 +3015,12 @@ namespace ScreenPen
             return DistanceSquared(p, new PointF(a.X + t * dx, a.Y + t * dy));
         }
 
-        void EraseAt(PointF screen)
+        Stroke EraseAt(PointF screen)
         {
             // Remove only the topmost hit for one drag segment. This preserves the
             // order of every other annotation, so Redo remains deterministic.
+            // Returns the erased stroke so the caller can invalidate just
+            // its bounds instead of the whole screen.
             for (int i = _strokes.Count - 1; i >= 0; i--)
             {
                 Stroke s = _strokes[i];
@@ -2861,8 +3029,9 @@ namespace ScreenPen
                 _strokes.RemoveAt(i);
                 _redo.Add(s);
                 _eraseChanged = true;
-                break;
+                return s;
             }
+            return null;
         }
 
         /// <summary>Restores the most recently undone stroke, if any.</summary>
@@ -2982,6 +3151,20 @@ namespace ScreenPen
         /// <summary>Extends the in-progress stroke, mirroring OnMouseMove.</summary>
         public void TestExtendStroke(PointF screenPt)
         {
+            // Mirror OnMouseMove's eraser branch: without this the seam
+            // silently did nothing for the eraser and tools_probe passed
+            // on the initial click alone.
+            if (_drawing && _tool == Tool.Eraser && _current == null)
+            {
+                PointF previous = _dragStart;
+                int steps = Math.Max(1, (int)Math.Ceiling(
+                    (float)Math.Sqrt(DistanceSquared(previous, screenPt)) / 8f));
+                for (int i = 1; i <= steps; i++)
+                    EraseAt(new PointF(previous.X + (screenPt.X - previous.X) * i / steps,
+                                       previous.Y + (screenPt.Y - previous.Y) * i / steps));
+                _dragStart = screenPt;
+                return;
+            }
             if (_current == null) return;
             // Highlighter accumulates samples exactly like the pen; only the
             // two-point shape tools replace their point list.
@@ -3227,6 +3410,7 @@ namespace ScreenPen
                 if (_edgeTimer != null) { _edgeTimer.Stop(); _edgeTimer.Dispose(); _edgeTimer = null; }
                 if (_followTimer != null) { _followTimer.Stop(); _followTimer.Dispose(); _followTimer = null; }
                 if (_followBurstTimer != null) { _followBurstTimer.Stop(); _followBurstTimer.Dispose(); _followBurstTimer = null; }
+                if (_wheelRestoreTimer != null) { _wheelRestoreTimer.Stop(); _wheelRestoreTimer.Dispose(); _wheelRestoreTimer = null; }
                 try { Native.SetExcludedFromCapture(Handle, false); } catch { }
                 if (_backdrop != null) { _backdrop.Dispose(); _backdrop = null; }
                 if (_brushPointer != null) { _brushPointer.Dispose(); _brushPointer = null; }
