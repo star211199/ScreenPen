@@ -365,6 +365,13 @@ namespace ScreenPen
         /// <summary>Refuses to grow without bound if a caller never stops.</summary>
         public const int MaxStoredFrames = 4000;
 
+        /// <summary>
+        /// Byte cap as well as frame cap: 4000 frames of a 4K region is
+        /// gigabytes of PNGs. IsFull stops the recording cleanly instead.
+        /// </summary>
+        public const long MaxStoredBytes = 256L * 1024 * 1024;
+        long _storedBytes;
+
         public GifBuilder(int fps, bool skipIdenticalFrames)
         {
             if (fps < 1) fps = 1;
@@ -383,7 +390,14 @@ namespace ScreenPen
         /// <summary>Delay assigned to each stored frame, in 1/100 s.</summary>
         public int[] Delays { get { return _delays.ToArray(); } }
 
-        public bool IsFull { get { return _pngs.Count >= MaxStoredFrames; } }
+        public bool IsFull
+        {
+            get
+            {
+                return _pngs.Count >= MaxStoredFrames ||
+                       _storedBytes >= MaxStoredBytes;
+            }
+        }
 
         /// <summary>
         /// Offers a frame to the recording. Returns true when it was stored as a
@@ -394,7 +408,7 @@ namespace ScreenPen
         {
             byte[] png = Gif.ToPngBytes(frame);
             if (png == null) return false;
-            if (_pngs.Count >= MaxStoredFrames) return false;
+            if (IsFull) return false;
 
             if (_skipIdentical && _lastPng != null && SameBytes(_lastPng, png))
             {
@@ -411,6 +425,7 @@ namespace ScreenPen
             }
 
             _pngs.Add(png);
+            _storedBytes += png.Length;
             _delays.Add(_tickCs);
             _lastPng = png;
             return true;

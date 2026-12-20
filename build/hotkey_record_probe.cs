@@ -62,7 +62,7 @@ static class HotkeyRecordProbe
         Console.WriteLine("=== hotkey recorder probe (in-process, real WM_KEYDOWN) ===");
 
         Settings cfg = SettingsStore.Load();
-        SettingsForm f = new SettingsForm(cfg, delegate(Keys k) { return true; });
+        SettingsForm f = new SettingsForm(cfg, delegate(HotKey k) { return true; });
         // Never let a probe open a real modal dialog.
         f.PromptOverride = delegate(string a, string b, MessageBoxButtons c)
         {

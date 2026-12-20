@@ -54,7 +54,7 @@ static class RenderScroll
         // Turn on the new features so the controls render in their enabled state.
         cfg.BeautifyEnabled = true;
 
-        SettingsForm f = new SettingsForm(cfg, delegate(Keys k) { return true; });
+        SettingsForm f = new SettingsForm(cfg, delegate(HotKey k) { return true; });
         f.StartPosition = FormStartPosition.Manual;
         f.Location = new Point(-4000, -4000);
         f.Show();

@@ -203,13 +203,13 @@ namespace ScreenPen
                     g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                     g.Clear(Color.Transparent);
                     float s = bmp.Width;
-                    using (Pen p = new Pen(Color.FromArgb(255, 232, 160, 0), s * 0.16f))
+                    using (Pen p = new Pen(Color.FromArgb(255, 91, 108, 240), s * 0.16f))
                     {
                         p.StartCap = System.Drawing.Drawing2D.LineCap.Round;
                         p.EndCap = System.Drawing.Drawing2D.LineCap.Round;
                         g.DrawLine(p, s * 0.28f, s * 0.76f, s * 0.72f, s * 0.24f);
                     }
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 60, 64, 72)))
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 18, 24, 41)))
                         g.FillEllipse(b, s * 0.18f, s * 0.70f, s * 0.20f, s * 0.16f);
                 }
                 IntPtr h = bmp.GetHicon();

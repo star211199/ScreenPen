@@ -877,11 +877,18 @@ namespace ScreenPen
             try
             {
                 hdcSrc = GetDC(IntPtr.Zero);
+                if (hdcSrc == IntPtr.Zero) return null;
                 hdcDst = CreateCompatibleDC(hdcSrc);
+                if (hdcDst == IntPtr.Zero) return null;
                 hBmp = CreateCompatibleBitmap(hdcSrc, bounds.Width, bounds.Height);
+                if (hBmp == IntPtr.Zero) return null;
                 hOld = SelectObject(hdcDst, hBmp);
-                BitBlt(hdcDst, 0, 0, bounds.Width, bounds.Height,
-                       hdcSrc, bounds.X, bounds.Y, SRCCOPY | CAPTUREBLT);
+                if (hOld == IntPtr.Zero) return null;
+                // A failed BitBlt used to return a black bitmap that every
+                // caller treated as a successful capture.
+                if (!BitBlt(hdcDst, 0, 0, bounds.Width, bounds.Height,
+                            hdcSrc, bounds.X, bounds.Y, SRCCOPY | CAPTUREBLT))
+                    return null;
                 SelectObject(hdcDst, hOld);
                 hOld = IntPtr.Zero;
                 Bitmap result = Image.FromHbitmap(hBmp);

@@ -77,21 +77,21 @@ namespace ScreenPen
         ///    side button must not turn into Ctrl+C/Ctrl+V against the canvas
         ///    (Ctrl+C there already means "copy the annotated image", which is
         ///    a different promise).
-        ///  - Alt or Win held: Alt+side-button and Win+side-button are
-        ///    meaningful chords in other apps, and synthesising Ctrl+C while
-        ///    Alt is physically down would deliver Alt+Ctrl+C, which is
+        ///  - Alt, Win or Shift held: those chords are meaningful in other
+        ///    apps, and synthesising Ctrl+C while Alt/Shift is physically
+        ///    down would deliver Alt+Ctrl+C / Ctrl+Shift+C, which is
         ///    neither copy nor the user's chord. Pass the original through.
         /// </summary>
         public static bool ShouldHandle(bool enabled, int msg, uint mouseData,
                                         uint flags, bool foregroundIsOwnProcess,
-                                        bool altOrWinDown)
+                                        bool modifierChordDown)
         {
             if (!enabled) return false;
             if (!IsXButtonMessage(msg)) return false;
             if (ButtonOf(mouseData) == 0) return false;
             if ((flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0) return false;
             if (foregroundIsOwnProcess) return false;
-            if (altOrWinDown) return false;
+            if (modifierChordDown) return false;
             return true;
         }
 
@@ -135,6 +135,7 @@ namespace ScreenPen
         const int WH_MOUSE_LL = 14;
         const int VK_CONTROL = 0x11;
         const int VK_MENU = 0x12;    // Alt
+        const int VK_SHIFT = 0x10;
         const int VK_LWIN = 0x5B;
         const int VK_RWIN = 0x5C;
         const uint KEYEVENTF_KEYUP = 0x0002;
@@ -277,15 +278,30 @@ namespace ScreenPen
                     {
                         MSLLHOOKSTRUCT m = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(
                             lParam, typeof(MSLLHOOKSTRUCT));
-                        bool handle = MouseSideButtonLogic.ShouldHandle(
-                            _enabled, msg, m.mouseData, m.flags,
-                            ForegroundIsOwnProcess(), AltOrWinDown());
+                        int button = MouseSideButtonLogic.ButtonOf(m.mouseData);
+                        bool isDown = msg == MouseSideButtonLogic.WM_XBUTTONDOWN;
+                        bool handle;
+                        if (!isDown && button >= 1 && button <= 2 &&
+                            _swallowedDown[button])
+                        {
+                            handle = true;   // pair with the swallowed down
+                            if (msg == MouseSideButtonLogic.WM_XBUTTONUP)
+                                _swallowedDown[button] = false;
+                        }
+                        else
+                        {
+                            handle = MouseSideButtonLogic.ShouldHandle(
+                                _enabled, msg, m.mouseData, m.flags,
+                                ForegroundIsOwnProcess(), ModifierChordDown());
+                            if (isDown && button >= 1 && button <= 2)
+                                _swallowedDown[button] = handle;
+                        }
                         if (handle)
                         {
-                            if (msg == MouseSideButtonLogic.WM_XBUTTONDOWN)
+                            if (isDown)
                             {
                                 SideButtonAction action = MouseSideButtonLogic.ActionFor(
-                                    MouseSideButtonLogic.ButtonOf(m.mouseData), _swapped);
+                                    button, _swapped);
                                 if (action != SideButtonAction.None)
                                     PostAction(action);
                             }
@@ -322,10 +338,18 @@ namespace ScreenPen
             catch { return false; }
         }
 
-        static bool AltOrWinDown()
+        static bool ModifierChordDown()
         {
-            return KeyDown(VK_MENU) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN);
+            return KeyDown(VK_MENU) || KeyDown(VK_LWIN) ||
+                   KeyDown(VK_RWIN) || KeyDown(VK_SHIFT);
         }
+
+        // Buttons whose DOWN we swallowed. The matching UP must be
+        // swallowed too even if modifiers/foreground changed meanwhile,
+        // and an UP whose DOWN passed through must pass through as well -
+        // deciding each event independently produced unpaired XButton
+        // events that left apps with stuck button state.
+        readonly bool[] _swallowedDown = new bool[3];
 
         void PostAction(SideButtonAction action)
         {
@@ -364,6 +388,15 @@ namespace ScreenPen
                 WriteKeyInput(buffer, i++ * size, vk, true);
                 if (!ctrlHeld) WriteKeyInput(buffer, i++ * size, VK_CONTROL, true);
                 uint sent = SendInput((uint)count, buffer, size);
+                if (sent != (uint)count && !ctrlHeld && sent > 0)
+                {
+                    // Partial injection may have pressed Ctrl without its
+                    // release; a stuck synthetic Ctrl would corrupt every
+                    // later keystroke. Best-effort release.
+                    byte[] release = new byte[size];
+                    WriteKeyInput(release, 0, VK_CONTROL, true);
+                    SendInput(1, release, size);
+                }
                 return sent == (uint)count;
             }
             catch { return false; }

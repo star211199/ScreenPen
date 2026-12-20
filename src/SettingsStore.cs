@@ -145,7 +145,17 @@ namespace ScreenPen
             }
             catch
             {
-                // A corrupt settings file must never stop the app from starting.
+                // A corrupt/unreadable settings file must never stop the app
+                // from starting - but silently falling back to defaults meant
+                // the next save (even a tray toggle) overwrote all 97 user
+                // settings. Preserve the original as .bak first.
+                try
+                {
+                    string path = Settings.SettingsPath();
+                    if (File.Exists(path))
+                        File.Copy(path, path + ".bak", true);
+                }
+                catch { }
                 s = new Settings();
             }
             s.Clamp();
@@ -392,9 +402,15 @@ namespace ScreenPen
                 if (low == "ctrl" || low == "control") { hk.Ctrl = true; continue; }
                 if (low == "alt") { hk.Alt = true; continue; }
                 if (low == "shift") { hk.Shift = true; continue; }
-                if (low == "win" || low == "windows") continue; // Win key unsupported by RegisterHotKey here
+                // Win combos are unsupported; dropping the modifier would
+                // silently register the bare key globally (Win+D -> D
+                // hijacks typing system-wide). Fail the whole parse.
+                if (low == "win" || low == "windows") return new HotKey();
                 Keys k = ParseKey(p);
-                if (k != Keys.None) hk.Key = k;
+                // An unknown fragment must not degrade "Ctrl+Foo+D" to a
+                // bare D either.
+                if (k == Keys.None) return new HotKey();
+                hk.Key = k;
             }
             return hk;
         }
@@ -457,9 +473,21 @@ namespace ScreenPen
                 if (int.TryParse(s.Substring(3), out d) && d >= 0 && d <= 9)
                     return Keys.NumPad0 + d;
             }
+            // Enum.Parse happily accepts "123" and "A,B", producing
+            // undefined/combined Keys values that RegisterHotKey would
+            // reject or misinterpret. Only accept a single defined name.
+            if (s.IndexOf(',') >= 0) return Keys.None;
+            foreach (char ch in s)
+                if (char.IsDigit(ch)) return Keys.None;
             try
             {
-                return (Keys)Enum.Parse(typeof(Keys), s, true);
+                Keys k = (Keys)Enum.Parse(typeof(Keys), s, true);
+                if (!Enum.IsDefined(typeof(Keys), k)) return Keys.None;
+                if (k == Keys.ControlKey || k == Keys.ShiftKey ||
+                    k == Keys.Menu || k == Keys.LWin || k == Keys.RWin ||
+                    k == Keys.Control || k == Keys.Shift || k == Keys.Alt)
+                    return Keys.None;
+                return k;
             }
             catch { return Keys.None; }
         }

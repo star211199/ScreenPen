@@ -57,7 +57,7 @@ static class RenderUi
         Settings cfg = new Settings();
         cfg.Clamp();
 
-        SettingsForm f = new SettingsForm(cfg, delegate(Keys k) { return true; });
+        SettingsForm f = new SettingsForm(cfg, delegate(HotKey k) { return true; });
         f.StartPosition = FormStartPosition.Manual;
         f.Location = new Point(-4000, -4000);
         f.Show();

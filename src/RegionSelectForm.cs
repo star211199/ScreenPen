@@ -100,10 +100,12 @@ namespace ScreenPen
         string[] _btnLabels = new string[BtnCount];
         bool _btnShrunk;
 
-        static readonly Color Accent = Color.FromArgb(255, 232, 160, 0);
-        static readonly Color PanelBack = Color.FromArgb(238, 24, 26, 32);
-        static readonly Color PanelBorder = Color.FromArgb(255, 90, 97, 112);
-        static readonly Color TextMain = Color.FromArgb(255, 240, 242, 245);
+        // Dark-island palette (v1.3.0 design system, see SettingsTheme.cs).
+        static readonly Color Accent = Color.FromArgb(255, 125, 143, 255);
+        static readonly Color AccentSolid = Color.FromArgb(255, 49, 72, 200);
+        static readonly Color PanelBack = Color.FromArgb(242, 18, 24, 41);
+        static readonly Color PanelBorder = Color.FromArgb(255, 46, 56, 82);
+        static readonly Color TextMain = Color.FromArgb(255, 231, 234, 243);
 
         // ---- selection editing ------------------------------------------------
         // Once a region exists the user almost always wants to nudge it, not
@@ -544,15 +546,17 @@ namespace ScreenPen
             using (GraphicsPath path = OverlayForm.RoundRect(
                        new RectangleF(r.X, r.Y, r.Width, r.Height), 6))
             {
-                Color back = primary ? Accent : Color.FromArgb(255, 41, 45, 54);
+                Color back = primary ? AccentSolid : Color.FromArgb(255, 35, 44, 68);
                 if (primary && r.Contains(_cursorClient))
-                    back = Color.FromArgb(255, 245, 178, 20);
+                    back = Color.FromArgb(255, 91, 108, 240);
+                else if (!primary && r.Contains(_cursorClient))
+                    back = Color.FromArgb(255, 44, 55, 96);
                 using (SolidBrush b = new SolidBrush(back)) g.FillPath(b, path);
                 if (!primary)
                     using (Pen p = new Pen(PanelBorder)) g.DrawPath(p, path);
             }
 
-            Color fg = primary ? Color.FromArgb(255, 30, 30, 30) : TextMain;
+            Color fg = Color.White;
             Font f = BtnFont(primary);
 
             // Centre the glyphs and clip to the button. LayoutToolbar already
@@ -681,9 +685,10 @@ namespace ScreenPen
             for (int i = 0; i < 8; i++)
             {
                 Rectangle r = HandleRect(i);
-                using (SolidBrush b = new SolidBrush(Accent)) g.FillRectangle(b, r);
-                using (Pen p = new Pen(Color.FromArgb(220, 20, 20, 24), 1f))
-                    g.DrawRectangle(p, r);
+                RectangleF rf = new RectangleF(r.X + 0.5f, r.Y + 0.5f,
+                                               r.Width - 1f, r.Height - 1f);
+                Theme.FillRounded(g, rf, 2.5f, Color.White);
+                Theme.StrokeRounded(g, rf, 2.5f, AccentSolid, 1.6f);
             }
         }
 
@@ -1002,7 +1007,14 @@ namespace ScreenPen
         /// </summary>
         public Bitmap CropSelection()
         {
-            if (_cropped != null) return _cropped;
+            if (_cropped != null)
+            {
+                // Transfer ownership: returning the same bitmap twice
+                // handed one image to two owners (double Dispose).
+                Bitmap taken = _cropped;
+                _cropped = null;
+                return taken;
+            }
 
             Rectangle screenRect = _chosenScreenRect;
             if (screenRect.Width <= 0 || screenRect.Height <= 0)

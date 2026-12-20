@@ -32,7 +32,7 @@ namespace ScreenPen
         const int InfoH = 24;
         const int HintH = 22;
         const int BoxH = 28;
-        const int BtnH = 30;
+        const int BtnH = 34;
         const int StatusH = 22;
 
         GifResultForm(string path, int frames, int seconds)
@@ -44,7 +44,10 @@ namespace ScreenPen
             ShowInTaskbar = true;
             KeyPreview = true;
             AutoScaleMode = AutoScaleMode.None;
-            Font = new Font("Microsoft YaHei UI", 9f);
+            Font = Theme.Ui(9.5f);
+            BackColor = Theme.Bg;
+            ForeColor = Theme.TextMain;
+            Icon = IconLibrary.App;
             ClientSize = new Size(620, 250);
             MinimumSize = new Size(460, 250);
 
@@ -54,17 +57,18 @@ namespace ScreenPen
 
             _head = new Label();
             _head.AutoSize = false;
-            _head.Font = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
+            _head.Font = Theme.Ui(12f, FontStyle.Bold);
+            _head.ForeColor = Theme.TextMain;
             _head.Text = "已保存：" + name;
 
             _info = new Label();
             _info.AutoSize = false;
-            _info.ForeColor = Color.FromArgb(90, 90, 96);
+            _info.ForeColor = Theme.TextSub;
             _info.Text = Describe(frames, seconds, path);
 
             _pathHint = new Label();
             _pathHint.AutoSize = false;
-            _pathHint.ForeColor = Color.FromArgb(90, 90, 96);
+            _pathHint.ForeColor = Theme.TextSub;
             _pathHint.Text = "保存位置（可直接选中复制）：";
 
             // A read-only box rather than a label so the path can be selected,
@@ -72,16 +76,17 @@ namespace ScreenPen
             _pathBox = new TextBox();
             _pathBox.ReadOnly = true;
             _pathBox.BorderStyle = BorderStyle.FixedSingle;
-            _pathBox.BackColor = Color.White;
-            _pathBox.Font = new Font("Consolas", 9.5f);
+            _pathBox.BackColor = Theme.Card;
+            _pathBox.ForeColor = Theme.TextMain;
+            _pathBox.Font = Theme.Mono(9.5f);
             _pathBox.Text = path;
             _pathBox.Enter += delegate { _pathBox.SelectAll(); };
 
             _status = new Label();
             _status.AutoSize = false;
-            _status.ForeColor = Color.FromArgb(90, 90, 96);
+            _status.ForeColor = Theme.Success;
 
-            _copyPath = new Button();
+            _copyPath = new ModernButton();
             _copyPath.Text = "复制路径";
             _copyPath.Click += delegate
             {
@@ -96,7 +101,7 @@ namespace ScreenPen
                 }
             };
 
-            _reveal = new Button();
+            _reveal = new ModernButton();
             _reveal.Text = "在文件夹中显示";
             _reveal.Click += delegate
             {
@@ -106,7 +111,7 @@ namespace ScreenPen
                     _status.Text = "无法打开资源管理器。";
             };
 
-            _open = new Button();
+            _open = new ModernButton { Primary = true };
             _open.Text = "打开动图";
             _open.Click += delegate
             {
@@ -114,7 +119,7 @@ namespace ScreenPen
                     _status.Text = "无法打开文件，可能已被移动或删除。";
             };
 
-            _close = new Button();
+            _close = new ModernButton();
             _close.Text = "关闭";
             _close.Click += delegate { Close(); };
 

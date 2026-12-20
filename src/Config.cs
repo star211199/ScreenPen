@@ -413,9 +413,28 @@ namespace ScreenPen
             return Path.ChangeExtension(ExePath(), ".settings.json");
         }
 
+        static float Finite(float v, float fallback)
+        {
+            return float.IsNaN(v) || float.IsInfinity(v) ? fallback : v;
+        }
+
         public void Clamp()
         {
+            // NaN/Infinity from a hand-edited config slip through every
+            // comparison below (all false for NaN) and then poison zoom
+            // state permanently / crash the settings dialog. Normalise
+            // every float first.
+            Settings dflt = new Settings();
+            MinZoom = Finite(MinZoom, dflt.MinZoom);
+            MaxZoom = Finite(MaxZoom, dflt.MaxZoom);
+            TextSize = Finite(TextSize, dflt.TextSize);
+            MosaicBlock = Finite(MosaicBlock, dflt.MosaicBlock);
+            SpotlightDim = Finite(SpotlightDim, dflt.SpotlightDim);
+            StepBadgeSize = Finite(StepBadgeSize, dflt.StepBadgeSize);
+
             if (MinPenWidth < 1) MinPenWidth = 1;
+            if (MinPenWidth > 100) MinPenWidth = 100;
+            if (MaxPenWidth > 200) MaxPenWidth = 200;
             if (MaxPenWidth < MinPenWidth) MaxPenWidth = MinPenWidth;
             if (PenWidth < MinPenWidth) PenWidth = MinPenWidth;
             if (PenWidth > MaxPenWidth) PenWidth = MaxPenWidth;

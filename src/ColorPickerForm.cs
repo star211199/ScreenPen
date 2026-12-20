@@ -235,7 +235,7 @@ namespace ScreenPen
 
                 Rectangle box = new Rectangle(x, y, w, h);
                 using (GraphicsPath path = OverlayForm.RoundRect(box, 8))
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(225, 16, 18, 22)))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(242, 18, 24, 41)))
                     g.FillPath(b, path);
                 using (GraphicsPath path = OverlayForm.RoundRect(box, 8))
                 using (Pen p = new Pen(Color.FromArgb(60, 255, 255, 255), 1f))
@@ -251,10 +251,10 @@ namespace ScreenPen
 
                 TextRenderer.DrawText(g, hex, f,
                     new Point(box.X + 42, box.Y + 8),
-                    Color.FromArgb(255, 240, 242, 245));
+                    Color.FromArgb(255, 231, 234, 243));
                 TextRenderer.DrawText(g, rgb, f,
                     new Point(box.X + 42, box.Y + 8 + hs.Height),
-                    Color.FromArgb(255, 168, 176, 190));
+                    Color.FromArgb(255, 140, 148, 171));
             }
         }
 

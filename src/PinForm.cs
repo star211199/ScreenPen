@@ -51,8 +51,8 @@ namespace ScreenPen
 
         ToolTip _tip;                   // 懒创建：非模态提示，替代 MessageBox
 
-        static readonly Color BorderColor = Color.FromArgb(170, 205, 214, 228);
-        static readonly Color BackColorDark = Color.FromArgb(255, 24, 26, 32);
+        static readonly Color BorderColor = Color.FromArgb(190, 125, 143, 255);
+        static readonly Color BackColorDark = Color.FromArgb(255, 18, 24, 41);
 
         // =====================================================================
         //  构造
@@ -147,8 +147,19 @@ namespace ScreenPen
             if (w < 1) w = 1;
             if (h < 1) h = 1;
 
-            if (workArea.Width > 0 && w > workArea.Width) w = workArea.Width;
-            if (workArea.Height > 0 && h > workArea.Height) h = workArea.Height;
+            // Clamp uniformly so the aspect ratio survives: clamping w/h
+            // independently stretched the image when only one side hit
+            // the work-area limit.
+            float fit = 1f;
+            if (workArea.Width > 0 && w > workArea.Width)
+                fit = Math.Min(fit, (float)workArea.Width / w);
+            if (workArea.Height > 0 && h > workArea.Height)
+                fit = Math.Min(fit, (float)workArea.Height / h);
+            if (fit < 1f)
+            {
+                w = Math.Max(1, (int)Math.Round(w * fit));
+                h = Math.Max(1, (int)Math.Round(h * fit));
+            }
             return new Size(w, h);
         }
 
@@ -245,16 +256,13 @@ namespace ScreenPen
             if (r.Width <= 0 || r.Height <= 0) return;
 
             bool hot = r.Contains(_cursorClient);
-            using (GraphicsPath path = RoundedRect(
-                       new RectangleF(r.X, r.Y, r.Width, r.Height), 4f))
-            {
-                using (SolidBrush b = new SolidBrush(hot
-                           ? Color.FromArgb(235, 206, 60, 52)
-                           : Color.FromArgb(185, 30, 33, 40)))
-                    g.FillPath(b, path);
-                using (Pen p = new Pen(Color.FromArgb(190, 235, 238, 242), 1f))
-                    g.DrawPath(p, path);
-            }
+            // Circular island close button; danger red only on hover.
+            using (SolidBrush b = new SolidBrush(hot
+                       ? Color.FromArgb(242, 200, 56, 43)
+                       : Color.FromArgb(220, 18, 24, 41)))
+                g.FillEllipse(b, r);
+            using (Pen p = new Pen(Color.FromArgb(160, 231, 234, 243), 1f))
+                g.DrawEllipse(p, r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f);
 
             using (Font f = new Font("Segoe UI", r.Height >= 18 ? 9f : 7f, FontStyle.Bold))
             using (StringFormat sf = new StringFormat
@@ -383,7 +391,10 @@ namespace ScreenPen
         void DragBy(int dx, int dy)
         {
             if (dx == 0 && dy == 0) return;      // 只点击不移动：窗口原地不动
-            Location = new Point(Left + dx, Top + dy);
+            // Clamp so at least MinVisible px stays on a monitor: a
+            // borderless pin dragged fully off-screen has no taskbar
+            // button and no way back.
+            Location = ClampLocation(new Point(Left + dx, Top + dy), Size);
         }
 
         // =====================================================================

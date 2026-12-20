@@ -93,7 +93,7 @@ namespace ScreenPen
                     using (GraphicsPath path = BuildGlyphPath())
                     using (SolidBrush brush = new SolidBrush(fill))
                     {
-                        g.FillPath(brush, Transform(path, size, 0f, 0f));
+                        using (GraphicsPath tp = Transform(path, size, 0f, 0f)) g.FillPath(brush, tp);
                     }
                 }
                 return bmp;
@@ -161,13 +161,13 @@ namespace ScreenPen
                                     {
                                         continue;
                                     }
-                                    g.FillPath(haloBrush, Transform(path, size, dx, dy));
+                                    using (GraphicsPath tp = Transform(path, size, dx, dy)) g.FillPath(haloBrush, tp);
                                 }
                             }
                         }
                         using (SolidBrush fillBrush = new SolidBrush(fill))
                         {
-                            g.FillPath(fillBrush, Transform(path, size, 0f, 0f));
+                            using (GraphicsPath tp = Transform(path, size, 0f, 0f)) g.FillPath(fillBrush, tp);
                         }
                     }
                 }
@@ -757,7 +757,7 @@ namespace ScreenPen
                     using (GraphicsPath path = FallbackPath())
                     using (SolidBrush brush = new SolidBrush(fill))
                     {
-                        g.FillPath(brush, Transform(path, size, 0f, 0f));
+                        using (GraphicsPath tp = Transform(path, size, 0f, 0f)) g.FillPath(brush, tp);
                     }
                 }
             }

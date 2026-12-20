@@ -106,6 +106,7 @@ namespace ScreenPen
             _overlay = new OverlayForm(_cfg, () => Size.Empty);
             _overlay.KeyDown += OverlayKeyDown;
             _overlay.KeyUp += OverlayKeyUp;
+            _overlay.VisibleChanged += (s, e) => SyncZoomHotkeys();
             _overlay.FormClosing += (s, e) =>
             {
                 // Closing the overlay should only hide it, never exit the app.
@@ -133,6 +134,15 @@ namespace ScreenPen
 
             BuildTray();
             RegisterAllHotkeys();
+            if (_failedHotkeys.Count > 0)
+            {
+                // Startup failures used to be silent: the feature simply
+                // never responded and the user blamed the app.
+                Balloon("有快捷键无法注册",
+                        string.Join("、", _failedHotkeys.ToArray()) +
+                        " 可能已被系统或其它软件占用，可在「设置 → 快捷键」里更换。",
+                        ToolTipIcon.Warning);
+            }
             if (_sideButtonHookFailed)
             {
                 _sideButtonHookFailed = false;
@@ -184,19 +194,41 @@ namespace ScreenPen
                 Visible = _cfg.ShowTrayIcon
             };
 
-            // Dark menu matching the settings window, with the current
-            // hotkey shown beside each action: the tray is where users go
-            // when they have forgotten the key, so the menu should teach it.
+            _tray.ContextMenuStrip = BuildTrayMenu();
+            _tray.DoubleClick += (s, e) => OpenSettings();
+        }
+
+        /// <summary>
+        /// Builds the tray menu from current settings. Rebuilt after every
+        /// settings save so the shortcut captions never go stale (they are
+        /// the menu's whole teaching value).
+        /// </summary>
+        ContextMenuStrip BuildTrayMenu()
+        {
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Renderer = new TrayMenuRenderer();
             menu.Font = Theme.Ui(9.5f);
-            menu.BackColor = Theme.Card;
-            menu.ForeColor = Theme.TextMain;
+            menu.BackColor = Theme.IslandBg;
+            menu.ForeColor = Theme.IslandText;
             menu.ShowImageMargin = true;
+            menu.Padding = new Padding(4, 6, 4, 6);
+            // Rounded island corners. Region edges are not anti-aliased,
+            // so the radius stays modest and the island border colour
+            // masks the steps.
+            menu.Opening += (s, e) =>
+            {
+                try
+                {
+                    using (System.Drawing.Drawing2D.GraphicsPath gp =
+                           Theme.RoundPath(new RectangleF(0, 0, menu.Width, menu.Height), 12f))
+                        menu.Region = new Region(gp);
+                }
+                catch { }
+            };
 
-            ToolStripMenuItem header = new ToolStripMenuItem("ScreenPen v1.2.0");
+            ToolStripMenuItem header = new ToolStripMenuItem("ScreenPen  v1.3.0");
             header.Enabled = false;
-            header.Font = Theme.Ui(9.5f, System.Drawing.FontStyle.Bold);
+            header.Font = Theme.Ui(10f, System.Drawing.FontStyle.Bold);
             menu.Items.Add(header);
             menu.Items.Add(new ToolStripSeparator());
 
@@ -218,6 +250,7 @@ namespace ScreenPen
             // place the current state is visible, and it doubles as the answer to
             // "is the circle on or did it just not draw?".
             _spotItem = new ToolStripMenuItem("鼠标浮标（指针旁的半透明圆圈）");
+            _spotItem.Padding = new Padding(2, 4, 2, 4);
             _spotItem.CheckOnClick = false;
             _spotItem.Click += (s, e) => ToggleCursorSpot(true);
             _spotItem.Checked = _cfg.CursorSpotEnabled;
@@ -229,6 +262,7 @@ namespace ScreenPen
             // button suddenly copies instead of navigating and the user
             // wants their browser buttons back *now*.
             _sideButtonsItem = new ToolStripMenuItem("鼠标侧键复制 / 粘贴");
+            _sideButtonsItem.Padding = new Padding(2, 4, 2, 4);
             _sideButtonsItem.CheckOnClick = false;
             _sideButtonsItem.Click += (s, e) => ToggleSideButtons(true);
             _sideButtonsItem.Checked = _cfg.MouseSideButtonsEnabled;
@@ -240,9 +274,7 @@ namespace ScreenPen
             menu.Items.Add(MenuItem("设置…", (s, e) => OpenSettings()));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(MenuItem("退出", (s, e) => Quit()));
-
-            _tray.ContextMenuStrip = menu;
-            _tray.DoubleClick += (s, e) => OpenSettings();
+            return menu;
         }
 
         static ToolStripMenuItem MenuItem(string text, EventHandler handler)
@@ -253,6 +285,7 @@ namespace ScreenPen
         static ToolStripMenuItem MenuItem(string text, string shortcut, EventHandler handler)
         {
             ToolStripMenuItem it = new ToolStripMenuItem(text);
+            it.Padding = new Padding(2, 4, 2, 4);
             if (!string.IsNullOrEmpty(shortcut))
                 it.ShortcutKeyDisplayString = shortcut;
             it.Click += handler;
@@ -279,6 +312,7 @@ namespace ScreenPen
         void RegisterAllHotkeys()
         {
             UnregisterAll();
+            _zoomKeysRegistered = false;
             _failedHotkeys.Clear();
 
             TryRegister(HK_TOGGLE, _cfg.ToggleKey, "开关画笔");
@@ -290,8 +324,35 @@ namespace ScreenPen
             TryRegister(HK_OCR, _cfg.OcrKey, "文字识别");
             TryRegister(HK_GIF, _cfg.GifKey, "录制 GIF");
             TryRegister(HK_SPOT, _cfg.CursorSpotKey, "浮标");
-            TryRegister(HK_ZOOM_IN, _cfg.ZoomInKey, "放大");
-            TryRegister(HK_ZOOM_OUT, _cfg.ZoomOutKey, "缩小");
+            // Zoom keys are NOT registered here: they only do something
+            // while the overlay is visible, and holding Ctrl+Up/Down
+            // globally the rest of the time hijacks them from every
+            // other app for nothing. SyncZoomHotkeys registers them
+            // for exactly the overlay's visible lifetime.
+            SyncZoomHotkeys();
+        }
+
+        bool _zoomKeysRegistered;
+
+        void SyncZoomHotkeys()
+        {
+            bool want = _overlay != null && _overlay.Visible;
+            if (want == _zoomKeysRegistered) return;
+            if (want)
+            {
+                TryRegister(HK_ZOOM_IN, _cfg.ZoomInKey, "放大");
+                TryRegister(HK_ZOOM_OUT, _cfg.ZoomOutKey, "缩小");
+            }
+            else
+            {
+                foreach (int id in new int[] { HK_ZOOM_IN, HK_ZOOM_OUT })
+                {
+                    try { Native.UnregisterHotKey(_msgWindow.Handle, id); }
+                    catch { }
+                    _registered.Remove(id);
+                }
+            }
+            _zoomKeysRegistered = want;
         }
 
         void TryRegister(int id, string text, string displayName)
@@ -361,7 +422,7 @@ namespace ScreenPen
                 _cfg.ToggleKey, _cfg.LiveZoomKey, _cfg.ScreenshotKey, _cfg.CopyShotKey,
                 _cfg.WindowShotKey, _cfg.ColorPickerKey,
                 _cfg.OcrKey, _cfg.GifKey,
-                _cfg.ZoomInKey, _cfg.ZoomOutKey
+                _cfg.ZoomInKey, _cfg.ZoomOutKey, _cfg.CursorSpotKey
             };
             foreach (string s in mine)
             {
@@ -373,6 +434,16 @@ namespace ScreenPen
 
         void OnHotkey(object sender, int id)
         {
+            // The settings dialog is modal, but global hotkeys still fire
+            // behind it: screenshot/overlay/quit re-entering mid-dialog
+            // left preview state and drafts inconsistent.
+            if (_settingsForm != null && !_settingsForm.IsDisposed &&
+                _settingsForm.Visible)
+            {
+                _settingsForm.BringToFront();
+                _settingsForm.Activate();
+                return;
+            }
             switch (id)
             {
                 case HK_TOGGLE: ToggleOverlay(false); break;
@@ -494,25 +565,27 @@ namespace ScreenPen
                 // redo binding, and the undo test below matches a bare
                 // `code == Keys.Z` regardless of Shift - so if undo ran first it
                 // would swallow Ctrl+Shift+Z and redo would be unreachable.
-                if (Matches(redo, code) || (code == Keys.Z && e.Shift))
+                if (Matches(redo, code, e) ||
+                    (redo.ToString() == "Ctrl+Y" && code == Keys.Z && e.Shift))
                 {
                     _overlay.Redo();
                     e.Handled = true;
                     return;
                 }
-                if (Matches(undo, code) || code == Keys.Z)
+                if (Matches(undo, code, e) ||
+                    (undo.ToString() == "Ctrl+Z" && code == Keys.Z && !e.Shift))
                 {
                     _overlay.Undo();
                     e.Handled = true;
                     return;
                 }
-                if (Matches(save, code) || code == Keys.S)
+                if (Matches(save, code, e))
                 {
                     SaveAnnotated();
                     e.Handled = true;
                     return;
                 }
-                if (Matches(copy, code) || code == Keys.C)
+                if (Matches(copy, code, e))
                 {
                     CopyToClipboard();
                     e.Handled = true;
@@ -521,8 +594,13 @@ namespace ScreenPen
                 return;
             }
 
+            // Alt chords belong to the system/other apps; Shift+letter is
+            // the shape-override modifier, not a tool switch. Only plain
+            // keys drive tools/follow/clear below.
+            if (e.Alt) return;
+
             // Configurable tool keys (a single plain key each).
-            Tool? tool = _cfg.ToolForKey(code);
+            Tool? tool = e.Shift ? null : _cfg.ToolForKey(code);
             if (tool.HasValue)
             {
                 _overlay.SetTool(tool.Value);
@@ -530,7 +608,7 @@ namespace ScreenPen
                 return;
             }
 
-            if (IsKey(code, _cfg.FollowKey))
+            if (!e.Shift && IsKey(code, _cfg.FollowKey))
             {
                 // ToggleScrollFollow returns the resulting state, which is false
                 // both when the user just switched it OFF and when the request
@@ -556,9 +634,20 @@ namespace ScreenPen
                 return;
             }
 
+            if (!e.Shift && IsKey(code, _cfg.ClearKey))
+            {
+                _overlay.Clear();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Shift && code >= Keys.D0 && code <= Keys.D9) return;
+
             switch (code)
             {
-                case Keys.B: _overlay.CycleColor(1); e.Handled = true; break;
+                case Keys.B:
+                    if (!e.Shift) { _overlay.CycleColor(1); e.Handled = true; }
+                    break;
                 case Keys.D1: _overlay.SelectColor(0); e.Handled = true; break;
                 case Keys.D2: _overlay.SelectColor(1); e.Handled = true; break;
                 case Keys.D3: _overlay.SelectColor(2); e.Handled = true; break;
@@ -577,13 +666,6 @@ namespace ScreenPen
                 case Keys.D0: _overlay.ResetView(); e.Handled = true; break;
 
                 default:
-                    // Configurable single-key clear (default 'E'). Checked last
-                    // so it can never shadow a tool key.
-                    if (IsKey(code, _cfg.ClearKey))
-                    {
-                        _overlay.Clear();
-                        e.Handled = true;
-                    }
                     break;
             }
         }
@@ -596,9 +678,10 @@ namespace ScreenPen
                    !hk.Ctrl && !hk.Alt && !hk.Shift;
         }
 
-        static bool Matches(HotKey hk, Keys code)
+        static bool Matches(HotKey hk, Keys code, KeyEventArgs e)
         {
-            return hk != null && hk.Key != Keys.None && hk.Key == code;
+            return hk != null && hk.Key != Keys.None && hk.Key == code &&
+                   hk.Ctrl == e.Control && hk.Alt == e.Alt && hk.Shift == e.Shift;
         }
 
         // =====================================================================
@@ -710,8 +793,12 @@ namespace ScreenPen
             SuspendSpot();
             try
             {
+                // Whole-desktop composite: the selector's frozen backdrop
+                // must map 1:1 to virtual-desktop coordinates. The viewport
+                // composite (false) is smaller/offset when zoomed or panned,
+                // which misaligned the backdrop and every crop.
                 frozen = overlayWasVisible
-                    ? _overlay.RenderComposite(false)
+                    ? _overlay.RenderComposite(true)
                     : Native.CaptureRegion(Native.VirtualScreen());
 
                 if (frozen == null)
@@ -868,21 +955,39 @@ namespace ScreenPen
             string detail;
             if (!Ocr.IsAvailable(out detail))
             {
+                shot.Dispose();
                 Balloon("文字识别不可用", detail, ToolTipIcon.Warning);
                 return;
             }
 
-            OcrResult result = null;
+            Balloon("正在识别文字…", "识别在后台进行，可以继续操作。", ToolTipIcon.Info);
             try
             {
-                result = Ocr.RecognizeOnWorker(shot, _cfg, 20000);
+                // Async: recognition used to Join() on the UI thread and
+                // freeze hotkeys/tray for up to 20s. RecognizeAsync copies
+                // the bitmap synchronously, so shot can go right after.
+                System.Threading.SynchronizationContext ui =
+                    System.Threading.SynchronizationContext.Current;
+                Ocr.RecognizeAsync(shot, _cfg, 20000, delegate(OcrResult result)
+                {
+                    if (ui != null)
+                        ui.Post(delegate(object state) { ShowOcrResult(result); }, null);
+                    else
+                        ShowOcrResult(result);
+                });
             }
             catch (Exception ex)
             {
                 Balloon("文字识别失败", ex.Message, ToolTipIcon.Warning);
-                return;
             }
+            finally
+            {
+                shot.Dispose();
+            }
+        }
 
+        void ShowOcrResult(OcrResult result)
+        {
             if (result == null || !result.Ok)
             {
                 Balloon("文字识别失败",
@@ -1153,7 +1258,7 @@ namespace ScreenPen
             {
                 Rectangle desktop = Native.VirtualScreen();
                 Bitmap frozen = overlayWasVisible
-                    ? _overlay.RenderComposite(false)
+                    ? _overlay.RenderComposite(true)
                     : Native.CaptureRegion(desktop);
                 if (frozen == null)
                 {
@@ -1188,6 +1293,19 @@ namespace ScreenPen
                 // picking a colour and drawing with it is one flow rather than
                 // "copy hex, open settings, paste".
                 _overlay.SetColorFromPicker(picked);
+                // Persist into the configured palette too: ApplySettings
+                // rebuilds the overlay palette from _cfg, so a picked
+                // colour used to vanish on the next settings save/restart.
+                try
+                {
+                    int slot = _overlay.ColorIndex;
+                    if (_cfg.Palette != null && slot >= 0 && slot < _cfg.Palette.Count)
+                    {
+                        _cfg.Palette[slot] = Settings.ToHex(picked);
+                        SettingsStore.Save(_cfg);
+                    }
+                }
+                catch { }
 
                 string hex = Beautifier.FormatColor(picked);
                 try
@@ -1211,7 +1329,16 @@ namespace ScreenPen
             {
                 Balloon("取色失败", ex.Message, ToolTipIcon.Warning);
             }
-            finally { ResumeSpot(); }
+            finally
+            {
+                // Exception paths used to leave the overlay hidden.
+                if (overlayWasVisible && !_overlay.Visible)
+                {
+                    try { _overlay.ResumeAfterCapture(); }
+                    catch { }
+                }
+                ResumeSpot();
+            }
         }
 
         /// <summary>
@@ -1390,7 +1517,16 @@ namespace ScreenPen
                 {
                     if (!Directory.Exists(_cfg.ScreenshotFolder))
                         Directory.CreateDirectory(_cfg.ScreenshotFolder);
-                    return Path.Combine(_cfg.ScreenshotFolder, name);
+                    // Second-resolution stamps collide on rapid-fire
+                    // screenshots and silently overwrote the previous one.
+                    string path = Path.Combine(_cfg.ScreenshotFolder, name);
+                    int n = 1;
+                    while (File.Exists(path))
+                    {
+                        path = Path.Combine(_cfg.ScreenshotFolder,
+                            "ScreenPen_" + stamp + "_" + (n++) + "." + ext);
+                    }
+                    return path;
                 }
                 catch
                 {
@@ -1673,7 +1809,13 @@ namespace ScreenPen
                 if (_sideButtonsItem != null)
                     _sideButtonsItem.Checked = _cfg.MouseSideButtonsEnabled;
 
-                if (_tray != null) _tray.Visible = _cfg.ShowTrayIcon;
+                if (_tray != null)
+                {
+                    ContextMenuStrip oldMenu = _tray.ContextMenuStrip;
+                    _tray.ContextMenuStrip = BuildTrayMenu();
+                    if (oldMenu != null) oldMenu.Dispose();
+                    _tray.Visible = _cfg.ShowTrayIcon;
+                }
                 RegisterAllHotkeys();
 
                 if (!_cfg.ShowTrayIcon && wasTray)

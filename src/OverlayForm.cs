@@ -261,9 +261,10 @@ namespace ScreenPen
         const int EdgeSpeed = 14;    // px per tick
         Timer _edgeTimer;
 
-        static readonly Color HudBack = Color.FromArgb(210, 16, 18, 22);
-        static readonly Color HudText = Color.FromArgb(255, 240, 242, 245);
-        static readonly Color HudAccent = Color.FromArgb(255, 232, 160, 0);
+        // Dark-island HUD (v1.3.0 design system, see SettingsTheme.cs).
+        static readonly Color HudBack = Color.FromArgb(238, 18, 24, 41);
+        static readonly Color HudText = Color.FromArgb(255, 231, 234, 243);
+        static readonly Color HudAccent = Color.FromArgb(255, 125, 143, 255);
 
         // ---- HUD chrome -----------------------------------------------------
         // The status strip and the zoom readout float over live screen content,
@@ -276,7 +277,7 @@ namespace ScreenPen
         // The shadow bitmap is built once per (size, radius) and cached: it is
         // drawn on every paint, and rebuilding ~12 rounded-rect fills per frame
         // while the user drags would cost far more than it is worth.
-        static readonly Color HudEdge = Color.FromArgb(38, 255, 255, 255);
+        static readonly Color HudEdge = Color.FromArgb(90, 125, 143, 255);
         const int HudShadowLayers = 10;
 
         /// <summary>
@@ -487,7 +488,14 @@ namespace ScreenPen
             Cursor doomed = _brushPointer;
             _brushPointer = null;
             if (Cursor == doomed) Cursor = Cursors.Default;
-            try { doomed.Dispose(); } catch { }
+            // CreateCursor falls back to the SHARED Cursors.Default on
+            // failure; disposing that would break the default cursor for
+            // the whole process. Only dispose cursors we created.
+            if (doomed != Cursors.Default && doomed != Cursors.Cross &&
+                doomed != Cursors.Hand && doomed != Cursors.IBeam)
+            {
+                try { doomed.Dispose(); } catch { }
+            }
         }
 
         /// <summary>Picks the pointer: brush image while annotating, crosshair in zoom mode.</summary>
@@ -527,7 +535,19 @@ namespace ScreenPen
         /// Shows the overlay over the whole virtual desktop, freezing the current
         /// screen as the drawing backdrop.
         /// </summary>
+        bool _activating;
+
         public void ActivateOverlay(bool liveZoom)
+        {
+            // DoEvents below pumps hotkeys/tray clicks; a second activation
+            // re-entering here would interleave backdrop swaps.
+            if (_activating) return;
+            _activating = true;
+            try { ActivateOverlayCore(liveZoom); }
+            finally { _activating = false; }
+        }
+
+        void ActivateOverlayCore(bool liveZoom)
         {
             InvalidateDensifyCache();
             _screenBounds = Native.VirtualScreen();
@@ -538,9 +558,18 @@ namespace ScreenPen
             Application.DoEvents();
 
             Bitmap shot = Native.CaptureRegion(_screenBounds);
-            if (_backdrop != null) { _backdrop.Dispose(); _backdrop = null; }
+            if (shot == null && _backdrop == null)
+            {
+                // Capture failed with nothing to fall back on: showing a
+                // black full-screen overlay would look like a crash.
+                return;
+            }
+            if (shot != null)
+            {
+                if (_backdrop != null) _backdrop.Dispose();
+                _backdrop = shot;
+            }
             InvalidateDensifyCache();
-            _backdrop = shot;
 
             Bounds = _screenBounds;
             _zoom = 1f;
@@ -556,6 +585,7 @@ namespace ScreenPen
             // _persistentStepCounter is read: within a session RecomputeStepCounter
             // takes over so an undone badge can reuse its number.
             if (_cfg.StepNumberPersistent) _stepCounter = _persistentStepCounter;
+            else RecomputeStepCounter();
 
             Show();
             BringToFront();
@@ -994,7 +1024,15 @@ namespace ScreenPen
             try
             {
                 IntPtr root = Native.RootWindowAt(Cursor.Position);
-                if (root != IntPtr.Zero) r = Native.WindowBounds(root);
+                // Without click-through the topmost window at the cursor
+                // is this overlay itself; its bounds are the whole virtual
+                // desktop, which makes correlation needlessly expensive
+                // and lets other monitors pollute the profiles. Fall back
+                // to the cursor's monitor work area.
+                if (root != IntPtr.Zero && root != Handle)
+                    r = Native.WindowBounds(root);
+                else
+                    r = Screen.FromPoint(Cursor.Position).WorkingArea;
             }
             catch { }
             if (r.IsEmpty || r.Width < 32 || r.Height < 32) r = _screenBounds;
@@ -1485,9 +1523,18 @@ namespace ScreenPen
             if (s.Tool == Tool.Text)
             {
                 // Width unknown without measuring; approximate generously.
-                int len = s.Text == null ? 4 : Math.Max(4, s.Text.Length);
-                maxX = minX + len * s.FontSize;
-                maxY = minY + s.FontSize * 1.6f;
+                // Multi-line text: height scales with line count, width
+                // with the longest line - a single-line estimate left
+                // stale pixels below wrapped labels.
+                string txt = s.Text ?? "";
+                int lines = 1, longest = 4, cur = 0;
+                foreach (char ch in txt)
+                {
+                    if (ch == '\n') { lines++; cur = 0; }
+                    else { cur++; if (cur > longest) longest = cur; }
+                }
+                maxX = minX + longest * s.FontSize;
+                maxY = minY + s.FontSize * 1.6f * lines;
                 margin = 8f;
             }
             else if (s.Tool == Tool.StepNumber)
@@ -1496,7 +1543,7 @@ namespace ScreenPen
             }
             else if (s.Tool == Tool.Arrow)
             {
-                margin = Math.Max(margin, 28f);
+                margin = Math.Max(margin, 132f);   // arc-arrow bow reaches 120px
             }
             else if (s.Tool == Tool.Highlighter)
             {
@@ -1575,8 +1622,10 @@ namespace ScreenPen
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
                 SizeF sz = g.MeasureString(text, f);
-                float w = sz.Width + 28;
-                float h = sz.Height + 14;
+                // Pill HUD: current-colour dot inside the left end, then text.
+                float dotSpace = 30f;
+                float w = sz.Width + 28 + dotSpace;
+                float h = sz.Height + 16;
 
                 // Snap the panel to whole pixels. At 200% DPI a fractional origin
                 // makes every glyph in the strip resample and look soft.
@@ -1585,28 +1634,27 @@ namespace ScreenPen
                     (float)Math.Round(ClientSize.Height - h - 22f),
                     (float)Math.Round(w), (float)Math.Round(h));
 
-                DrawHudPanel(g, box, 10);
+                DrawHudPanel(g, box, h / 2f);
+
+                // Colour dot with a ring: white/black palette entries would
+                // vanish into the island without one.
+                Color c = _palette == null || _palette.Length == 0
+                    ? Color.Red : _palette[Math.Max(0, Math.Min(_palette.Length - 1, _colorIndex))];
+                float r = 8f;
+                float cx = box.X + 20f, cy = box.Y + box.Height / 2f;
+                using (SolidBrush b = new SolidBrush(c))
+                    g.FillEllipse(b, cx - r, cy - r, r * 2, r * 2);
+                using (Pen p = new Pen(Color.FromArgb(200, 255, 255, 255), 1.6f))
+                    g.DrawEllipse(p, cx - r, cy - r, r * 2, r * 2);
+                using (Pen p = new Pen(HudAccent, 1.2f))
+                    g.DrawEllipse(p, cx - r - 2.5f, cy - r - 2.5f,
+                                  (r + 2.5f) * 2, (r + 2.5f) * 2);
 
                 using (SolidBrush b = new SolidBrush(HudText))
                     g.DrawString(text, f, b,
-                                 (float)Math.Round(box.X + 14f),
-                                 (float)Math.Round(box.Y + 7f));
+                                 (float)Math.Round(box.X + 14f + dotSpace),
+                                 (float)Math.Round(box.Y + 8f));
             }
-
-            // Colour + width swatch, left of the status strip. Every swatch gets
-            // a ring: 4 of the 8 default colours fail 3:1 against at least one
-            // HUD surface, so white/black in particular would vanish into the
-            // panel without one.
-            Color c = _palette == null || _palette.Length == 0
-                ? Color.Red : _palette[Math.Max(0, Math.Min(_palette.Length - 1, _colorIndex))];
-            float r = 9f;
-            float cx = 26, cy = ClientSize.Height - 40;
-            using (SolidBrush b = new SolidBrush(c))
-                g.FillEllipse(b, cx - r, cy - r, r * 2, r * 2);
-            using (Pen p = new Pen(Color.FromArgb(190, 0, 0, 0), 1.4f))
-                g.DrawEllipse(p, cx - r, cy - r, r * 2, r * 2);
-            using (Pen p = new Pen(Color.FromArgb(180, 255, 255, 255), 1.2f))
-                g.DrawEllipse(p, cx - r + 1, cy - r + 1, (r - 1) * 2, (r - 1) * 2);
         }
 
         /// <summary>
@@ -1873,16 +1921,12 @@ namespace ScreenPen
             Bitmap raw = null;
             try
             {
+                // src is in virtual-screen coordinates (origin may be
+                // negative); CropBackdrop translates to bitmap space.
+                // Intersecting with a (0,0)-based rect here applied the
+                // offset twice and sampled the wrong monitor's pixels.
                 Rectangle src = Rectangle.Round(r);
-                if (_backdrop != null)
-                {
-                    src.Intersect(new Rectangle(_backdrop.Width > 0 ? 0 : 0, 0,
-                                                _backdrop.Width, _backdrop.Height));
-                }
-                else
-                {
-                    src.Intersect(_screenBounds);
-                }
+                src.Intersect(_screenBounds);
                 if (src.Width > 0 && src.Height > 0)
                 {
                     raw = _backdrop != null
@@ -2170,6 +2214,16 @@ namespace ScreenPen
 
             float pad = w + 2f;
             RectangleF box = RectangleF.FromLTRB(minX - pad, minY - pad, maxX + pad, maxY + pad);
+            // Only the visible clip needs a scratch surface: during a drag
+            // the dirty rect is a few hundred px, while a long stroke's
+            // bbox can be the whole screen - allocating that per frame
+            // per stroke is what made highlighter drags stutter.
+            RectangleF clip = g.ClipBounds;
+            if (!clip.IsEmpty)
+            {
+                box.Intersect(clip);
+                if (box.Width <= 0 || box.Height <= 0) return;
+            }
             int bw = (int)Math.Ceiling(box.Width);
             int bh = (int)Math.Ceiling(box.Height);
             // A pathologically large stroke would allocate a huge bitmap; fall
@@ -2562,7 +2616,12 @@ namespace ScreenPen
                 Invalidate();
                 return;
             }
-            if (_current.Points.Count >= 2) { _strokes.Add(_current); NoteEdit(); }
+            // A single click with pen/highlighter is a dot marker, not a
+            // cancelled stroke: DrawStroke renders one point as a disc.
+            bool commit = _current.Points.Count >= 2 ||
+                (_current.Points.Count == 1 &&
+                 (_current.Tool == Tool.Pen || _current.Tool == Tool.Highlighter));
+            if (commit) { _strokes.Add(_current); NoteEdit(); }
             _current = null;
             Invalidate();
         }
@@ -3028,6 +3087,7 @@ namespace ScreenPen
                 s.HistoryIndex = i;
                 _strokes.RemoveAt(i);
                 _redo.Add(s);
+                if (_redo.Count > MaxRedoDepth) _redo.RemoveAt(0);
                 _eraseChanged = true;
                 return s;
             }
@@ -3095,6 +3155,7 @@ namespace ScreenPen
             // out of a cleared canvas, which would look like a bug.
             _redo.Clear();
             _stepCounter = 0;
+            _persistentStepCounter = 0;
             foreach (Pin p in _pins) if (p.Image != null) p.Image.Dispose();
             _pins.Clear();
             InvalidateDensifyCache();

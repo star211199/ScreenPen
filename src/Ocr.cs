@@ -283,7 +283,7 @@ namespace ScreenPen
         ///
         /// <para>
         /// This blocks for the duration of recognition (typically 100-600 ms), so
-        /// the UI should call <see cref="RecognizeOnWorker"/> instead.
+        /// the UI should call <see cref="RecognizeAsync"/> instead.
         /// </para>
         /// </summary>
         public static OcrResult Recognize(Bitmap image, Settings cfg)
@@ -361,36 +361,81 @@ namespace ScreenPen
         }
 
         /// <summary>
-        /// Runs <see cref="Recognize"/> on a dedicated STA thread so the caller's
-        /// UI stays responsive. A dedicated thread (rather than the thread pool)
-        /// keeps the apartment identical to the one the feasibility probe was
-        /// verified under.
+        /// Runs <see cref="Recognize"/> on a dedicated STA thread and reports
+        /// through <paramref name="done"/> (invoked on the worker thread;
+        /// the caller marshals to its UI). A dedicated thread (rather than
+        /// the thread pool) keeps the apartment identical to the one the
+        /// feasibility probe was verified under.
+        ///
+        /// The previous implementation Join()ed the worker on the UI
+        /// thread, freezing hotkeys/tray for up to the full timeout, and
+        /// then disposed the bitmap the worker might still be using.
+        /// Here the worker owns the copy and disposes it itself; a timeout
+        /// only reports, it never touches the worker's state.
         /// </summary>
-        public static OcrResult RecognizeOnWorker(Bitmap image, Settings cfg, int timeoutMs)
+        public static void RecognizeAsync(Bitmap image, Settings cfg,
+                                          int timeoutMs, Action<OcrResult> done)
         {
-            OcrResult boxed = null;
-            // Copy first: the caller may dispose its bitmap as soon as this
-            // returns, and the worker outlives that.
             Bitmap copy = null;
             try { copy = image == null ? null : new Bitmap(image); }
             catch { copy = null; }
 
+            int[] fired = new int[1];
+            Action<OcrResult> fire = delegate(OcrResult r)
+            {
+                if (Interlocked.Exchange(ref fired[0], 1) != 0) return;
+                if (done != null)
+                {
+                    try { done(r ?? new OcrResult()); } catch { }
+                }
+            };
+
+            System.Threading.Timer watchdog = null;
+            watchdog = new System.Threading.Timer(delegate(object state)
+            {
+                OcrResult to = new OcrResult();
+                to.Error = "识别超时";
+                fire(to);
+                if (watchdog != null) watchdog.Dispose();
+            }, null, timeoutMs <= 0 ? 30000 : timeoutMs, Timeout.Infinite);
+
             Thread t = new Thread(delegate()
             {
-                try { boxed = Recognize(copy, cfg); }
-                catch (Exception ex) { boxed = new OcrResult(); boxed.Error = ex.Message; }
+                OcrResult result;
+                try { result = Recognize(copy, cfg); }
+                catch (Exception ex)
+                {
+                    result = new OcrResult();
+                    result.Error = ex.Message;
+                }
+                finally
+                {
+                    if (copy != null) { try { copy.Dispose(); } catch { } }
+                    if (watchdog != null) watchdog.Dispose();
+                }
+                fire(result);
             });
             t.IsBackground = true;
             try { t.SetApartmentState(ApartmentState.STA); } catch { }
             t.Start();
+        }
 
-            if (!t.Join(timeoutMs <= 0 ? 30000 : timeoutMs))
+        /// <summary>
+        /// Blocking wrapper for probes only. The UI must use
+        /// <see cref="RecognizeAsync"/> - waiting here freezes the caller.
+        /// </summary>
+        public static OcrResult RecognizeOnWorker(Bitmap image, Settings cfg, int timeoutMs)
+        {
+            OcrResult boxed = null;
+            using (ManualResetEvent done = new ManualResetEvent(false))
             {
-                OcrResult to = new OcrResult();
-                to.Error = "识别超时";
-                boxed = to;
+                RecognizeAsync(image, cfg, timeoutMs, delegate(OcrResult r)
+                {
+                    boxed = r;
+                    done.Set();
+                });
+                done.WaitOne((timeoutMs <= 0 ? 30000 : timeoutMs) + 5000);
             }
-            if (copy != null) { try { copy.Dispose(); } catch { } }
             return boxed ?? new OcrResult();
         }
 

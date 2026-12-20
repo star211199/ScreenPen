@@ -72,6 +72,7 @@ namespace ScreenPen
         public void Start(Rectangle region, IWin32Window owner)
         {
             if (IsRecording || IsCountingDown) return;
+            _finished = false;
             if (region.Width < 2 || region.Height < 2)
             {
                 _stopReason = "录制区域太小";
@@ -107,6 +108,7 @@ namespace ScreenPen
         /// <summary>Stops recording and writes the GIF. Returns the path, or null.</summary>
         public string Stop(string reason)
         {
+            if (_finished) return _lastFile;
             StopTimers();
             HideChrome();
 
@@ -144,6 +146,7 @@ namespace ScreenPen
         /// <summary>Stops and discards the recording without writing a file.</summary>
         public void Cancel()
         {
+            if (_finished) return;
             StopTimers();
             HideChrome();
             if (_builder != null)
@@ -185,6 +188,7 @@ namespace ScreenPen
         string _firstGrabError;
         int _storedFrames;
         int _collapsedFrames;
+        bool _finished = true;
 
         void BeginSampling()
         {
@@ -279,6 +283,11 @@ namespace ScreenPen
 
         void RaiseFinished()
         {
+            // Single-shot latch: Stop + Cancel + a timer tick racing each
+            // other used to raise Finished repeatedly (duplicate result
+            // windows, double state restore in the host).
+            if (_finished) return;
+            _finished = true;
             EventHandler h = Finished;
             if (h != null) { try { h(this, EventArgs.Empty); } catch { } }
         }
@@ -423,13 +432,13 @@ namespace ScreenPen
                 RectangleF pill = new RectangleF(
                     4, 4, sz.Width + 18, sz.Height + 8);
                 using (GraphicsPath path = OverlayForm.RoundRect(pill, pill.Height / 2f))
-                using (SolidBrush bg = new SolidBrush(Color.FromArgb(224, 24, 26, 30)))
+                using (SolidBrush bg = new SolidBrush(Color.FromArgb(242, 18, 24, 41)))
                 {
                     g.FillPath(bg, path);
                     using (Pen edge = new Pen(Color.FromArgb(60, 255, 255, 255), 1f))
                         g.DrawPath(edge, path);
                 }
-                using (SolidBrush fg = new SolidBrush(Color.FromArgb(255, 240, 242, 245)))
+                using (SolidBrush fg = new SolidBrush(Color.FromArgb(255, 231, 234, 243)))
                     g.DrawString(_status, f, fg, pill.X + 9, pill.Y + 4);
             }
         }

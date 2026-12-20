@@ -23,7 +23,10 @@ namespace ScreenPen
             ShowInTaskbar = true;
             KeyPreview = true;
             AutoScaleMode = AutoScaleMode.None;
-            Font = new Font("Microsoft YaHei UI", 9f);
+            Font = Theme.Ui(9.5f);
+            BackColor = Theme.Bg;
+            ForeColor = Theme.TextMain;
+            Icon = IconLibrary.App;
             ClientSize = new Size(560, 380);
             MinimumSize = new Size(360, 240);
 
@@ -32,7 +35,7 @@ namespace ScreenPen
             hint.Dock = DockStyle.Top;
             hint.Height = 34;
             hint.Padding = new Padding(10, 8, 10, 0);
-            hint.ForeColor = Color.FromArgb(90, 90, 96);
+            hint.ForeColor = Theme.TextSub;
             hint.Text = copied
                 ? "已复制到剪贴板。" + LanguageSuffix(languageTag) + "  修改后按 Ctrl+C 可再次复制。"
                 : "按 Ctrl+C 复制全部文字。" + LanguageSuffix(languageTag);
@@ -44,9 +47,10 @@ namespace ScreenPen
             _box.ScrollBars = ScrollBars.Both;
             _box.WordWrap = false;
             _box.Dock = DockStyle.Fill;
-            _box.BorderStyle = BorderStyle.None;
-            _box.BackColor = Color.White;
-            _box.Font = new Font("Microsoft YaHei UI", 10f);
+            _box.BorderStyle = BorderStyle.FixedSingle;
+            _box.BackColor = Theme.Card;
+            _box.ForeColor = Theme.TextMain;
+            _box.Font = Theme.Ui(10.5f);
             _box.Text = text;
 
             // The text area sits inside a padded panel so the borderless box does
@@ -60,37 +64,46 @@ namespace ScreenPen
 
             Panel footer = new Panel();
             footer.Dock = DockStyle.Bottom;
-            footer.Height = 46;
+            footer.Height = 52;
+            footer.BackColor = Theme.Card;
             footer.Padding = new Padding(10, 8, 10, 8);
 
-            Button copy = new Button();
-            copy.Text = "复制";
-            copy.Width = 84;
-            copy.Height = 28;
+            ModernButton copy = new ModernButton { Primary = true };
+            copy.Text = "复制并关闭";
+            copy.Width = 104;
+            copy.Height = 34;
             copy.Anchor = AnchorStyles.Right | AnchorStyles.Top;
-            copy.Location = new Point(footer.Width - 94, 9);
+            copy.Location = new Point(footer.Width - 114, 6);
             copy.Click += delegate
             {
-                try { Clipboard.SetText(_box.Text); }
-                catch (Exception) { }
-                DialogResult = DialogResult.OK;
-                Close();
+                try
+                {
+                    Clipboard.SetText(_box.Text);
+                    DialogResult = DialogResult.OK;
+                    Close();
+                }
+                catch (Exception)
+                {
+                    // Stay open: closing here silently lost the text the
+                    // user came to copy.
+                    hint.Text = "复制失败：剪贴板被其它程序占用，请稍后重试。";
+                }
             };
 
-            Button close = new Button();
+            ModernButton close = new ModernButton();
             close.Text = "关闭";
             close.Width = 84;
-            close.Height = 28;
+            close.Height = 34;
             close.Anchor = AnchorStyles.Right | AnchorStyles.Top;
-            close.Location = new Point(footer.Width - 184, 9);
+            close.Location = new Point(footer.Width - 206, 6);
             close.Click += delegate { Close(); };
 
             footer.Controls.Add(copy);
             footer.Controls.Add(close);
             footer.Resize += delegate
             {
-                copy.Left = footer.ClientSize.Width - 94;
-                close.Left = footer.ClientSize.Width - 184;
+                copy.Left = footer.ClientSize.Width - 114;
+                close.Left = footer.ClientSize.Width - 206;
             };
             Controls.Add(footer);
             footer.BringToFront();
