@@ -1,0 +1,52 @@
+name: Build and release ScreenPen
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach ScreenPen.exe to"
+        required: true
+        default: "v1.2.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Build ScreenPen.exe
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File build\build.ps1
+          if (-not (Test-Path dist\ScreenPen.exe)) { throw "dist\ScreenPen.exe was not produced" }
+          Get-Item dist\ScreenPen.exe | Select-Object FullName, Length
+          Get-FileHash dist\ScreenPen.exe -Algorithm SHA256
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScreenPen
+          path: dist/ScreenPen.exe
+          if-no-files-found: error
+
+      - name: Attach exe to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $tag = "${{ inputs.tag }}"
+          if (-not $tag) { $tag = "${{ github.ref_name }}" }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "ScreenPen $tag" --notes-file RELEASE_NOTES.md
+          }
+          gh release upload $tag dist\ScreenPen.exe --clobber
